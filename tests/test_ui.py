@@ -7,10 +7,11 @@ import tempfile
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
+from PySide6.QtTest import QTest  # noqa: E402
 from PySide6.QtWidgets import QApplication  # noqa: E402
 
-from mxmacro.engine import (BTN_LEFT, EV_MOUSE_DOWN, EV_MOUSE_MOVE,  # noqa: E402
-                            EV_MOUSE_UP, FLAG_ABSOLUTE, MxEvent)
+from mxmacro.engine import (BTN_LEFT, CH_LOGITECH, CH_SENDINPUT, EV_MOUSE_DOWN,  # noqa: E402
+                            EV_MOUSE_MOVE, EV_MOUSE_UP, FLAG_ABSOLUTE, MxEvent)
 from mxmacro.profiles import Paths, ProfileStore  # noqa: E402
 from mxmacro.ui.main_window import MainWindow  # noqa: E402
 
@@ -111,6 +112,59 @@ def test_settings_applied():
     win._apply_engine_settings()
     assert win.profile.poll_ms == 8
     assert abs(win.profile.speed_mult_x - 1.5) < 1e-6
+    win.close()
+    shutil.rmtree(tmp, ignore_errors=True)
+
+
+def test_driver_simulation_uses_selected_channel_and_restores_cursor():
+    win, eng, tmp = make_window()
+    positions = iter([(100, 100), (120, 100), (100, 100)])
+    win._cursor_position = lambda: next(positions)
+    index = win.combo_channel.findData(CH_SENDINPUT)
+    win.combo_channel.setCurrentIndex(index)
+
+    win.btn_test_move.click()
+    assert not win.btn_test_move.isEnabled()
+    QTest.qWait(400)
+
+    assert ("move_r", (20, 0), {}) in eng.calls
+    assert ("move_to", (100, 100), {}) in eng.calls
+    assert "驱动测试通过" in win.log_view.toPlainText()
+    assert win.btn_test_move.isEnabled()
+    win.close()
+    shutil.rmtree(tmp, ignore_errors=True)
+
+
+def test_driver_simulation_uses_selected_hardware_channel():
+    win, eng, tmp = make_window()
+    selected_channels = []
+    positions = iter([(100, 100), (120, 100), (100, 100)])
+    win._cursor_position = lambda: next(positions)
+    eng.set_channel = lambda channel: selected_channels.append(channel) or channel
+    eng.channel_available = lambda channel: True
+    index = win.combo_channel.findData(CH_LOGITECH)
+    win.combo_channel.setCurrentIndex(index)
+
+    win.btn_test_move.click()
+    QTest.qWait(400)
+
+    assert selected_channels[-1] == CH_LOGITECH
+    assert ("move_r", (20, 0), {}) in eng.calls
+    assert "罗技驱动" in win.log_view.toPlainText()
+    assert "驱动测试通过" in win.log_view.toPlainText()
+    win.close()
+    shutil.rmtree(tmp, ignore_errors=True)
+
+
+def test_driver_simulation_does_not_report_fallback_as_success():
+    win, eng, tmp = make_window()
+    index = win.combo_channel.findData(CH_LOGITECH)
+    win.combo_channel.setCurrentIndex(index)
+
+    win.btn_test_move.click()
+
+    assert not any(name == "move_r" for name, _, _ in eng.calls)
+    assert "未移动鼠标" in win.log_view.toPlainText()
     win.close()
     shutil.rmtree(tmp, ignore_errors=True)
 

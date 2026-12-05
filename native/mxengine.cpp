@@ -705,14 +705,30 @@ IChannel* MakeChannel(int idx) {
     }
 }
 
-// 按配置挑选实际生效的通道（AUTO 时为硬件优先）
-int ResolveChannel(const MxConfig& cfg) {
-    int want = cfg.channel;
-    if (want != MX_CH_AUTO) return want;
-    // 自动：罗技 -> 易键鼠 -> SendInput
+// 通道按需初始化。mx_init 只准备对象，首次选择硬件通道时再真正打开驱动。
+bool EnsureChannel(int idx, const MxConfig& cfg) {
+    if (idx <= MX_CH_AUTO || idx >= MX_CH_COUNT) return false;
+    IChannel*& ch = g_eng.channels[idx];
+    if (!ch) ch = MakeChannel(idx);
+    if (ch->Ok()) return true;
+    return ch->Init(cfg);
+}
+
+// 自动模式和硬件初始化失败时的回退顺序：罗技 -> 易键鼠 -> SendInput。
+int ResolveAvailableChannel() {
     if (g_eng.channels[MX_CH_LOGITECH] && g_eng.channels[MX_CH_LOGITECH]->Ok()) return MX_CH_LOGITECH;
     if (g_eng.channels[MX_CH_YJS] && g_eng.channels[MX_CH_YJS]->Ok()) return MX_CH_YJS;
     return MX_CH_SENDINPUT;
+}
+
+int ResolveChannel(const MxConfig& cfg) {
+    if (cfg.channel == MX_CH_SENDINPUT) return MX_CH_SENDINPUT;
+    if (cfg.channel == MX_CH_AUTO) return ResolveAvailableChannel();
+    if (cfg.channel > MX_CH_AUTO && cfg.channel < MX_CH_COUNT) {
+        IChannel* requested = g_eng.channels[cfg.channel];
+        if (requested && requested->Ok()) return cfg.channel;
+    }
+    return ResolveAvailableChannel();
 }
 
 // ---------------------------------------------------------------- 低级鼠标钩子
@@ -1194,28 +1210,32 @@ MXAPI int mx_set_config(const MxConfig* cfg) {
 MXAPI int mx_set_channel(int channel) {
     if (channel < 0 || channel >= MX_CH_COUNT) return MX_ERR_PARAM;
     MxConfig cfg;
-    { std::lock_guard<std::mutex> lk(g_eng.cfg_mu); cfg = g_eng.cfg; }
+    {
+        std::lock_guard<std::mutex> lk(g_eng.cfg_mu);
+        // 保留用户的请求值，后续修改其它引擎设置时不要意外切回 AUTO。
+        g_eng.cfg.channel = channel;
+        cfg = g_eng.cfg;
+    }
 
     std::lock_guard<std::mutex> lk(g_eng.ch_mu);
-    // 懒初始化请求的硬件通道
-    if (channel == MX_CH_LOGITECH && !g_eng.channels[MX_CH_LOGITECH]) {
-        g_eng.channels[MX_CH_LOGITECH] = MakeChannel(MX_CH_LOGITECH);
-        g_eng.channels[MX_CH_LOGITECH]->Init(cfg);
-    }
-    if (channel == MX_CH_YJS && !g_eng.channels[MX_CH_YJS]) {
-        g_eng.channels[MX_CH_YJS] = MakeChannel(MX_CH_YJS);
-        g_eng.channels[MX_CH_YJS]->Init(cfg);
-    }
-
-    int resolved;
+    int resolved = MX_CH_SENDINPUT;
     if (channel == MX_CH_AUTO) {
+        // 自动模式必须实际探测硬件，而不仅仅检查从未初始化的对象。
+        if (!EnsureChannel(MX_CH_LOGITECH, cfg))
+            EnsureChannel(MX_CH_YJS, cfg);
         resolved = ResolveChannel(cfg);
+    } else if (channel == MX_CH_SENDINPUT) {
+        resolved = MX_CH_SENDINPUT;
     } else {
-        IChannel* want = g_eng.channels[channel];
-        // 请求的通道初始化失败时回退，避免"看起来切成功但实际没输出"
-        resolved = (want && want->Ok()) ? channel : ResolveChannel(cfg);
-        if (resolved != channel)
-            Log(2, "[engine] 通道 %d 不可用，回退到 %d", channel, resolved);
+        const bool ready = EnsureChannel(channel, cfg);
+        if (ready) {
+            resolved = channel;
+        } else {
+            // 不可用时回退到已打开的其它通道或系统 API；调用方可通过
+            // 返回值判断原请求是否真正生效，测试按钮不会把回退误报为成功。
+            resolved = ResolveAvailableChannel();
+            Log(2, "[engine] 通道 %d 初始化失败，回退到 %d", channel, resolved);
+        }
     }
     g_eng.active_channel.store(resolved);
     Log(1, "[engine] 通道请求=%d 实际=%d", channel, resolved);
@@ -1224,14 +1244,10 @@ MXAPI int mx_set_channel(int channel) {
 
 MXAPI int mx_channel_state(int channel) {
     if (channel == MX_CH_SENDINPUT) return 1;
-    if (channel == MX_CH_AUTO) {
-        MxConfig cfg;
-        { std::lock_guard<std::mutex> lk(g_eng.cfg_mu); cfg = g_eng.cfg; }
-        int r = ResolveChannel(cfg);
-        return r != MX_CH_SENDINPUT ? 1 : 0;
-    }
     if (channel < 0 || channel >= MX_CH_COUNT) return 0;
     std::lock_guard<std::mutex> lk(g_eng.ch_mu);
+    if (channel == MX_CH_AUTO)
+        return ResolveAvailableChannel() != MX_CH_SENDINPUT ? 1 : 0;
     IChannel* ch = g_eng.channels[channel];
     return (ch && ch->Ok()) ? 1 : 0;
 }

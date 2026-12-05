@@ -5,7 +5,7 @@ import os
 import time
 
 from PySide6.QtCore import Qt, QTimer, Signal, QSize
-from PySide6.QtGui import QAction, QColor, QFont, QIcon, QKeySequence, QShortcut
+from PySide6.QtGui import QAction, QColor, QCursor, QFont, QIcon, QKeySequence, QShortcut
 from PySide6.QtWidgets import (
     QApplication, QCheckBox, QComboBox, QDoubleSpinBox, QFileDialog, QFrame,
     QGridLayout, QGroupBox, QHBoxLayout, QHeaderView, QLabel, QLineEdit,
@@ -68,7 +68,8 @@ class MainWindow(QMainWindow):
         self.recording_marker = 0
         self._really_quit = False
         self._ui_ready = False
-        
+        self._driver_test_state = None
+
         self.setWindowTitle("MX Macro")
         self.setWindowFlags(Qt.FramelessWindowHint | Qt.Window)
         self.resize(1240, 820)
@@ -208,15 +209,25 @@ class MainWindow(QMainWindow):
         hint.setWordWrap(True)
         lay.addWidget(hint)
 
-        row = QHBoxLayout()
-        self.lbl_ch_state = QLabel("—")
+        self.lbl_ch_state = QLabel("驱动状态：—")
         self.lbl_ch_state.setStyleSheet(f"color:{TEXT_DIM}; font-size:11px;")
-        row.addWidget(self.lbl_ch_state, 1)
+        lay.addWidget(self.lbl_ch_state)
+
+        row = QHBoxLayout()
+        row.addStretch(1)
         self.btn_calib = QPushButton("校准")
-        self.btn_calib.setFixedWidth(56)
+        self.btn_calib.setFixedWidth(64)
         self.btn_calib.setToolTip("测出硬件通道的位移换算系数，让宏移动距离更准")
         self.btn_calib.clicked.connect(self._calibrate)
         row.addWidget(self.btn_calib)
+        self.btn_test_move = QPushButton("模拟移动")
+        self.btn_test_move.setFixedWidth(82)
+        self.btn_test_move.setToolTip(
+            "使用当前选择的通道短暂移动鼠标并尝试恢复原位；"
+            "硬件驱动不可用时不会用系统 API 冒充成功。"
+        )
+        self.btn_test_move.clicked.connect(self._simulate_driver_move)
+        row.addWidget(self.btn_test_move)
         lay.addLayout(row)
         return g
 
@@ -872,8 +883,9 @@ class MainWindow(QMainWindow):
         parts = []
         for val in (CH_LOGITECH, CH_YJS):
             ok = self.engine.channel_available(val)
-            parts.append(f"{CHANNEL_NAMES[val]}: {'✓' if ok else '✗'}")
-        self.lbl_ch_state.setText("  ".join(parts))
+            short_name = "罗技" if val == CH_LOGITECH else "易键鼠"
+            parts.append(f"{short_name} {'✓' if ok else '✗'}")
+        self.lbl_ch_state.setText("驱动状态：" + " · ".join(parts))
 
     def _refresh_recording(self):
         if self.btn_rec_stop.isEnabled():
@@ -905,6 +917,141 @@ class MainWindow(QMainWindow):
             self.log("校准完成", 3)
         except EngineError as e:
             self.log(f"校准失败：{e}", 0)
+
+    @staticmethod
+    def _cursor_position():
+        pos = QCursor.pos()
+        return pos.x(), pos.y()
+
+    @staticmethod
+    def _test_move_dx(x):
+        """尽量朝屏幕内侧试移，避免光标正好贴在屏幕边缘时测不到位移。"""
+        distance = 20
+        screens = QApplication.screens()
+        if screens:
+            left = min(screen.geometry().left() for screen in screens)
+            right = max(screen.geometry().right() for screen in screens)
+            if x + distance > right and x - distance >= left:
+                return -distance
+        return distance
+
+    @staticmethod
+    def _check_move_result(result, where):
+        if isinstance(result, int) and result < 0:
+            raise EngineError(result, where)
+
+    def _simulate_driver_move(self):
+        """用当前选择的通道做一次短距离鼠标注入，并确认系统坐标确实变化。"""
+        if self._driver_test_state is not None:
+            return
+        if self.btn_rec_stop.isEnabled() or self.engine.play_state:
+            self.log("请先停止录制或宏播放，再测试输入通道。", 2)
+            return
+
+        requested = self.combo_channel.currentData()
+        if requested is None:
+            self.log("驱动测试失败：没有选择输入通道。", 0)
+            return
+        try:
+            actual = self.engine.set_channel(int(requested))
+        except EngineError as e:
+            self.log(f"驱动测试失败：{e}", 0)
+            return
+
+        if requested != CH_AUTO and actual != requested:
+            self.log(
+                f"驱动测试失败：请求 {CHANNEL_NAMES.get(requested, requested)}，"
+                f"实际生效为 {CHANNEL_NAMES.get(actual, actual)}。未移动鼠标，"
+                "避免把回退通道误报为所选驱动成功；请检查驱动 / 设备状态。",
+                0,
+            )
+            return
+        if actual in (CH_LOGITECH, CH_YJS) and not self.engine.channel_available(actual):
+            self.log(
+                f"驱动测试失败：{CHANNEL_NAMES.get(actual, actual)} 当前不可用，未移动鼠标。",
+                0,
+            )
+            return
+
+        origin = self._cursor_position()
+        dx = self._test_move_dx(origin[0])
+        try:
+            self._check_move_result(self.engine.move_r(dx, 0), "mx_move_r")
+        except EngineError as e:
+            self.log(f"驱动测试失败：{e}", 0)
+            return
+
+        self._driver_test_state = {
+            "requested": int(requested),
+            "actual": int(actual),
+            "origin": origin,
+            "dx": dx,
+            "phase": "observe",
+            "moved": False,
+            "observed": origin,
+            "restore_error": "",
+        }
+        self.btn_test_move.setEnabled(False)
+        self.btn_test_move.setText("测试中…")
+        self.btn_calib.setEnabled(False)
+        self.combo_channel.setEnabled(False)
+        if hasattr(self, "combo_profile"):
+            self.combo_profile.setEnabled(False)
+        QTimer.singleShot(160, self._finish_driver_move_test)
+
+    def _finish_driver_move_test(self):
+        state = self._driver_test_state
+        if state is None:
+            return
+
+        if state["phase"] == "observe":
+            current = self._cursor_position()
+            state["observed"] = current
+            delta_x = current[0] - state["origin"][0]
+            state["moved"] = delta_x > 0 if state["dx"] > 0 else delta_x < 0
+            state["phase"] = "restore"
+            try:
+                self._check_move_result(
+                    self.engine.move_to(*state["origin"]), "mx_move_to (恢复光标位置)"
+                )
+            except Exception as e:  # 尽量完成状态清理，复位错误单独显示
+                state["restore_error"] = str(e)
+            QTimer.singleShot(160, self._finish_driver_move_test)
+            return
+
+        current = self._cursor_position()
+        restored = current == state["origin"]
+        name = CHANNEL_NAMES.get(state["actual"], str(state["actual"]))
+        delta_x = state["observed"][0] - state["origin"][0]
+        if state["moved"]:
+            message = (
+                f"驱动测试通过：{name} 已驱动鼠标移动，"
+                f"系统坐标变化 {delta_x:+d}px。"
+            )
+            level = 3
+        else:
+            message = (
+                f"驱动测试未通过：{name} 已收到试移指令，但未检测到光标按预期移动；"
+                "请检查驱动 / 设备连接。"
+            )
+            level = 0
+        if state["restore_error"]:
+            message += f" 光标复位失败：{state['restore_error']}"
+            level = min(level, 2)
+        elif restored:
+            message += " 光标已恢复原位。"
+        else:
+            message += " 已发送复位指令，但未确认回到原位。"
+            level = min(level, 2)
+        self.log(message, level)
+
+        self._driver_test_state = None
+        self.btn_test_move.setText("模拟移动")
+        self.btn_test_move.setEnabled(True)
+        self.btn_calib.setEnabled(True)
+        self.combo_channel.setEnabled(True)
+        if hasattr(self, "combo_profile"):
+            self.combo_profile.setEnabled(True)
 
     # ==================================================================== 录制
     def start_record(self):
