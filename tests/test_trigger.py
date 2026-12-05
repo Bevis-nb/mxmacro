@@ -1,0 +1,143 @@
+"""触发器手势状态机单元测试。"""
+import os
+import sys
+
+os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+
+from PySide6.QtWidgets import QApplication  # noqa: E402
+
+from mxmacro.engine import (BTN_X1, EV_KEY_DOWN, EV_KEY_UP, EV_MOUSE_DOWN,  # noqa: E402
+                            EV_MOUSE_UP, MxEvent)
+from mxmacro.trigger import (ActionType, Binding, Gesture, TriggerManager)  # noqa: E402
+
+from tests.fake_engine import FakeEngine  # noqa: E402
+
+_app = QApplication.instance() or QApplication(sys.argv)
+
+
+def ev(t, a=0, b=0):
+    e = MxEvent()
+    e.type, e.a, e.b = t, a, b
+    return e
+
+
+class Rig:
+    def __init__(self, *bindings):
+        self.eng = FakeEngine()
+        self.tm = TriggerManager(self.eng)
+        self.fired = []
+        self.tm.action_fired.connect(lambda k, d: self.fired.append(k))
+        self.tm.bindings = list(bindings)
+        self.tm._sync_blocking()
+
+    def feed(self, *events, now):
+        for e in events:
+            self.tm._handle(e, now=now)
+
+    def press(self, now, key=BTN_X1):
+        self.feed(ev(EV_MOUSE_DOWN, key), now=now)
+
+    def release(self, now, key=BTN_X1):
+        self.feed(ev(EV_MOUSE_UP, key), now=now)
+
+
+def test_tap():
+    r = Rig(Binding(key=-BTN_X1, gesture=Gesture.TAP, action=ActionType.PLAY_MACRO))
+    r.press(1.0)
+    r.release(1.08)
+    assert r.fired == ["play_macro"], r.fired
+
+
+def test_swallow_block_sent_to_engine():
+    r = Rig(Binding(key=-BTN_X1, gesture=Gesture.TAP, action=ActionType.PLAY_MACRO))
+    assert any(c[0] == "block_mouse" and c[1] == (BTN_X1, True) for c in r.eng.calls)
+
+
+def test_tap_and_double():
+    r = Rig(
+        Binding(key=-BTN_X1, gesture=Gesture.TAP, action=ActionType.PLAY_MACRO),
+        Binding(key=-BTN_X1, gesture=Gesture.DOUBLE_TAP, action=ActionType.SEND_KEYS,
+                param="tab"),
+    )
+    r.press(10.0)
+    r.release(10.05)
+    r.press(10.2)
+    r.release(10.25)
+    assert r.fired == ["play_macro", "send_keys"], r.fired
+
+
+def test_triple():
+    r = Rig(Binding(key=-BTN_X1, gesture=Gesture.TRIPLE_TAP, action=ActionType.TELL_USER))
+    for i in range(3):
+        r.press(20 + i * 0.1)
+        r.release(20 + i * 0.1 + 0.04)
+    assert r.fired and r.fired[-1] == "tell_user", r.fired
+
+
+def test_hold():
+    r = Rig(Binding(key=-BTN_X1, gesture=Gesture.HOLD, action=ActionType.SEND_KEYS,
+                    param="ctrl+a", hold_ms=300))
+    r.press(30.0)
+    # 长按靠时间推进触发；这里只需让 _advance 跑一次（用鼠标抬起事件推进时间）
+    r.feed(ev(EV_MOUSE_UP, 0), now=30.35)
+    assert "send_keys" in r.fired, r.fired
+
+
+def test_turbo():
+    r = Rig(Binding(key=-BTN_X1, gesture=Gesture.TURBO, action=ActionType.PLAY_MACRO,
+                    turbo_ms=40))
+    r.press(40.0)
+    r.fired.clear()
+    r.tm._run_turbo(now=40.02)
+    assert r.fired == []
+    r.tm._run_turbo(now=40.06)
+    assert r.fired == ["play_macro"]
+
+
+def test_unbound_ignored():
+    r = Rig(Binding(key=-BTN_X1, gesture=Gesture.TAP, action=ActionType.PLAY_MACRO))
+    r.feed(ev(EV_KEY_DOWN, 0x41), now=50.0)
+    r.feed(ev(EV_KEY_UP, 0x41), now=50.05)
+    assert r.fired == []
+
+
+def test_orphan_release_ignored():
+    r = Rig(Binding(key=-BTN_X1, gesture=Gesture.TAP, action=ActionType.PLAY_MACRO))
+    r.release(60.0)
+    assert r.fired == []
+
+
+def test_pause():
+    r = Rig(Binding(key=-BTN_X1, gesture=Gesture.TAP, action=ActionType.PLAY_MACRO))
+    r.tm.enabled = False
+    r.press(70.0)
+    r.release(70.05)
+    assert r.fired == []
+
+
+def test_unblock_on_removal():
+    r = Rig(Binding(key=-BTN_X1, gesture=Gesture.TAP, action=ActionType.PLAY_MACRO))
+    r.eng.calls.clear()
+    r.tm.bindings = []
+    r.tm._sync_blocking()
+    assert any(c[0] == "block_mouse" and c[1][1] is False for c in r.eng.calls)
+
+
+def test_binding_roundtrip():
+    b = Binding(key=-BTN_X1, gesture=Gesture.TURBO, action=ActionType.RAPID_FIRE,
+                macro="m1", loops=3, speed=1.5, turbo_ms=25, swallow=False)
+    d = b.to_dict()
+    b2 = Binding.from_dict(d)
+    assert b2.to_dict() == d
+    # 从 JSON 反序列化回来的 str 也要能正确归一化
+    d["gesture"] = "hold"
+    assert Binding.from_dict(d).gesture == Gesture.HOLD
+
+
+if __name__ == "__main__":
+    fns = [v for k, v in sorted(globals().items()) if k.startswith("test_")]
+    for fn in fns:
+        fn()
+        print(f"PASS {fn.__name__}")
+    print(f"\n{len(fns)} 项全部通过")

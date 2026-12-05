@@ -1,0 +1,10 @@
+__pycache__/
+*.pyc
+*.pdb
+*.lib
+*.ilk
+*.obj
+build/
+dist/
+.venv/
+settings.json

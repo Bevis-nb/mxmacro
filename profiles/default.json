@@ -1,0 +1,14 @@
+{
+  "name": "default",
+  "channel": 0,
+  "poll_ms": 4,
+  "speed_mult_x": 1.0,
+  "speed_mult_y": 1.0,
+  "random_delay_min_us": 0,
+  "random_delay_max_us": 0,
+  "bindings": [],
+  "macros": {},
+  "window_rules": [],
+  "osd_enabled": true,
+  "note": ""
+}
