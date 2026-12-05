@@ -116,6 +116,26 @@ def test_pause():
     assert r.fired == []
 
 
+def test_mouse_state_emitted_without_binding_while_paused():
+    r = Rig()
+    states = []
+    r.tm.state_changed.connect(lambda key, down: states.append((key, down)))
+    r.tm.enabled = False
+    r.tm._handle(ev(EV_MOUSE_DOWN, BTN_X1), now=71.0)
+    r.tm._handle(ev(EV_MOUSE_UP, BTN_X1), now=71.1)
+    assert states == [(str(-BTN_X1), True), (str(-BTN_X1), False)]
+
+
+def test_play_macro_binding_uses_program_hook():
+    r = Rig(Binding(key=-BTN_X1, gesture=Gesture.TAP, action=ActionType.PLAY_MACRO,
+                    macro="flow_1", loops=2, speed=1.25))
+    called = []
+    r.tm.set_macro_hook(lambda name, loops, speed: called.append((name, loops, speed)) or True)
+    r.press(72.0)
+    r.release(72.05)
+    assert called == [("flow_1", 2, 1.25)]
+
+
 def test_unblock_on_removal():
     r = Rig(Binding(key=-BTN_X1, gesture=Gesture.TAP, action=ActionType.PLAY_MACRO))
     r.eng.calls.clear()

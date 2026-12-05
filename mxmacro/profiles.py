@@ -8,10 +8,10 @@
         FPS.json
       macros/
         FPS/
-          spray.mxm          # 二进制宏（引擎格式，播放零转换开销）
-          spray.json         # 同名 JSON（人类可读 / 可 diff）
+          spray.json         # 程序文档（模式 / 源码 / 流程行 / 事件）
+          spray.mxm          # 可选的引擎二进制副本
       scripts/
-        reload.js            # 轻量脚本
+        reload.js            # 兼容旧版的全局脚本
       settings.json          # 全局设置（当前档案、通道、UI 状态）
 """
 from __future__ import annotations
@@ -74,6 +74,7 @@ class MacroInfo:
     loop: int = 1
     speed: float = 1.0
     tag: str = ""
+    mode: str = "record"
 
     def to_dict(self):
         return asdict(self)
@@ -191,35 +192,83 @@ class ProfileStore:
     # ---------- 宏 ----------
     def save_macro(self, profile: str, name: str, events: list[MxEvent],
                    loop=1, speed=1.0, tag="", engine=None):
-        """同时写 .mxm（引擎用）和 .json（人类可读）"""
-        mxm = self.paths.macro_path(profile, name, "mxm")
-        if engine is not None:
-            engine.macro_set(events)
-            engine.macro_save(mxm)
-        js = self.paths.macro_path(profile, name, "json")
-        payload = {
-            "name": name, "loop": loop, "speed": speed, "tag": tag,
-            "updated": time.time(),
-            "events": [e.to_dict() if hasattr(e, "to_dict") else e for e in events],
-        }
-        with open(js, "w", encoding="utf-8") as f:
-            json.dump(payload, f, ensure_ascii=False, indent=1)
-        return MacroInfo(
-            name=name, steps=len(events),
-            duration_us=(events[-1].t_us if events else 0),
-            updated=time.time(), loop=loop, speed=speed, tag=tag,
+        """兼容旧接口：把录制 / 时间轴宏保存为一个 program。"""
+        return self.save_program(
+            profile, name, mode="record", events=events, loop=loop, speed=speed,
+            tag=tag, engine=engine,
         )
 
-    def load_macro_events(self, profile: str, name: str) -> list[MxEvent]:
+    def save_program(self, profile: str, name: str, mode="record", events=None,
+                     source="", flow_steps=None, loop=1, speed=1.0, tag="",
+                     engine=None):
+        """保存脚本、录制宏或可视化流程。
+
+        可编辑内容保存在 JSON 中；有事件步骤时同时写引擎使用的 .mxm。
+        旧版 JSON 没有 ``mode`` 字段时会被当作录制宏继续读取。
+        """
+        if mode not in ("script", "record", "flow"):
+            raise ValueError(f"未知 program 模式：{mode}")
+        events = list(events or [])
+        flow_steps = list(flow_steps or [])
+        now = time.time()
         js = self.paths.macro_path(profile, name, "json")
-        if os.path.exists(js):
-            try:
-                with open(js, "r", encoding="utf-8") as f:
-                    data = json.load(f)
-                return [MxEvent.from_dict(d) for d in data.get("events", [])]
-            except Exception as e:
-                print(f"⚠️ 宏 {name} 读取失败：{e}")
-        return []
+        mxm = self.paths.macro_path(profile, name, "mxm")
+        payload = {
+            "name": name, "mode": mode, "loop": int(loop), "speed": float(speed),
+            "tag": tag, "updated": now, "source": str(source or ""),
+            "flow_steps": flow_steps,
+            "events": [e.to_dict() if hasattr(e, "to_dict") else e for e in events],
+        }
+        tmp = js + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump(payload, f, ensure_ascii=False, indent=1)
+        os.replace(tmp, js)
+
+        if events and engine is not None:
+            engine.macro_set(events)
+            engine.macro_save(mxm)
+        elif os.path.exists(mxm):
+            # 避免同名程序从宏切换为脚本 / 空流程后误播旧二进制内容。
+            os.remove(mxm)
+
+        if mode == "flow":
+            duration_us = sum(
+                max(0, int(float(step.get("delay_ms", 0) or 0))) * 1000
+                for step in flow_steps
+            )
+        else:
+            duration_us = events[-1].t_us if events else 0
+        info = MacroInfo(
+            name=name, steps=len(events), duration_us=duration_us, updated=now,
+            loop=int(loop), speed=float(speed), tag=tag, mode=mode,
+        )
+        return info
+
+    def load_program(self, profile: str, name: str) -> dict | None:
+        """读取一个 program 文档；找不到或 JSON 损坏时返回 None。"""
+        js = self.paths.macro_path(profile, name, "json")
+        if not os.path.exists(js):
+            return None
+        try:
+            with open(js, "r", encoding="utf-8") as f:
+                data = json.load(f)
+            data["name"] = data.get("name", name)
+            data["mode"] = data.get("mode", "record")
+            data["source"] = data.get("source", "")
+            data["flow_steps"] = data.get("flow_steps", data.get("flow", [])) or []
+            data["events"] = [MxEvent.from_dict(d) for d in data.get("events", [])]
+            data["loop"] = int(data.get("loop", 1))
+            data["speed"] = float(data.get("speed", 1.0))
+            return data
+        except Exception as e:
+            print(f"⚠️ program {name} 读取失败：{e}")
+            return None
+
+    def load_macro_events(self, profile: str, name: str) -> list[MxEvent]:
+        program = self.load_program(profile, name)
+        if program is None:
+            return []
+        return list(program.get("events", []))
 
     def list_macros(self, profile: str) -> list[str]:
         d = os.path.join(self.paths.macros, _safe(profile))

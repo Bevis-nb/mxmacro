@@ -945,10 +945,10 @@ void PlayThread(int loop_count, double speed) {
             if (g_eng.play_stop.load(std::memory_order_relaxed)) break;
 
             const MxEvent& ev = steps[i];
-            int32_t delay_us = (ev.type == MX_EV_SLEEP) ? ev.a : (int32_t)ev.t_us;
             if (ev.type != MX_EV_SLEEP) {
-                // 按时间轴等待（而不是 sleep 相对时长），避免累积漂移
-                virtual_t += (int64_t)((double)delay_us / speed * (double)freq / 1e6);
+                // t_us 是相对录制起点的绝对时间戳，不是相邻步骤间隔。
+                // 直接定位到时间轴上的目标点，避免把累计时间戳重复相加。
+                virtual_t = (int64_t)((double)ev.t_us / speed * (double)freq / 1e6);
                 int64_t target = base + virtual_t;
                 int64_t now = QpcNow();
                 if (target > now) {
@@ -980,7 +980,7 @@ void PlayThread(int loop_count, double speed) {
             } else {
                 // 显式 SLEEP 步骤：相对等待，并把时间轴基准重新对齐，
                 // 否则后续事件会因为"落后于时间轴"而被连环补发（等于没有延时）
-                PreciseSleepUs((int64_t)((double)delay_us / speed), &g_eng.play_stop);
+                PreciseSleepUs((int64_t)((double)ev.a / speed), &g_eng.play_stop);
                 base = QpcNow() - virtual_t;
             }
         }

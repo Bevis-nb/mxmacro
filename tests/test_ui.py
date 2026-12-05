@@ -10,9 +10,11 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from PySide6.QtTest import QTest  # noqa: E402
 from PySide6.QtWidgets import QApplication  # noqa: E402
 
-from mxmacro.engine import (BTN_LEFT, CH_LOGITECH, CH_SENDINPUT, EV_MOUSE_DOWN,  # noqa: E402
-                            EV_MOUSE_MOVE, EV_MOUSE_UP, FLAG_ABSOLUTE, MxEvent)
+from mxmacro.engine import (BTN_LEFT, BTN_RIGHT, BTN_X1, CH_LOGITECH, CH_SENDINPUT,
+                            EV_MOUSE_DOWN, EV_MOUSE_MOVE, EV_MOUSE_UP, EV_SLEEP,
+                            FLAG_ABSOLUTE, MxEvent)  # noqa: E402
 from mxmacro.profiles import Paths, ProfileStore  # noqa: E402
+from mxmacro.trigger import ActionType  # noqa: E402
 from mxmacro.ui.main_window import MainWindow  # noqa: E402
 
 from tests.fake_engine import FakeEngine  # noqa: E402
@@ -48,30 +50,128 @@ def sample_events():
 
 def test_window_builds():
     win, _, tmp = make_window()
-    assert win.tabs.count() == 7
+    assert win.tabs.count() == 4
+    assert [win.tabs.tabText(i) for i in range(4)] == ["首页", "宏编程", "设置", "关于"]
+    assert win.mouse_diagram is not None
+    win.close()
+    shutil.rmtree(tmp, ignore_errors=True)
+
+
+def test_home_mouse_diagram_tracks_unbound_physical_buttons():
+    win, _, tmp = make_window()
+    win.trigger.enabled = False
+    down = MxEvent(); down.type = EV_MOUSE_DOWN; down.a = BTN_RIGHT
+    up = MxEvent(); up.type = EV_MOUSE_UP; up.a = BTN_RIGHT
+    win.trigger._handle(down, now=1.0)
+    assert win.mouse_diagram.is_pressed(BTN_RIGHT)
+    assert "右键" in win.home_mouse_status.text()
+    win.trigger._handle(up, now=1.1)
+    assert not win.mouse_diagram.is_pressed(BTN_RIGHT)
+    assert win.home_mouse_status.text() == "等待物理鼠标输入"
+    win.close()
+    shutil.rmtree(tmp, ignore_errors=True)
+
+
+def test_flow_program_example_binds_to_mouse_side_button_1():
+    win, eng, tmp = make_window()
+    win.create_program("click_chain", "flow")
+    win.spin_loops.setValue(2)
+    win.spin_speed.setValue(1.25)
+    assert win.save_macro()
+    win.spin_loops.setValue(1)
+    win.spin_speed.setValue(1.0)
+    win.load_macro("click_chain")
+    assert win.spin_loops.value() == 2
+    assert abs(win.spin_speed.value() - 1.25) < 1e-6
+    program = win.store.load_program(win.profile.name, "click_chain")
+    assert program["mode"] == "flow"
+    assert [(event.type, event.a) for event in program["events"]] == [
+        (EV_MOUSE_DOWN, BTN_LEFT), (EV_MOUSE_UP, BTN_LEFT),
+        (EV_MOUSE_DOWN, BTN_RIGHT), (EV_SLEEP, 100000),
+        (EV_MOUSE_UP, BTN_RIGHT),
+    ]
+    binding = next(b for b in win.trigger.bindings if b.macro == "click_chain")
+    assert binding.key == -BTN_X1
+    assert binding.action == ActionType.PLAY_MACRO
+    assert binding.enabled and win.chk_program_enabled.isChecked()
+
+    win.chk_program_enabled.setChecked(False)
+    win.load_macro("click_chain")
+    assert not win.chk_program_enabled.isChecked()
+    assert not next(b for b in win.trigger.bindings if b.macro == "click_chain").enabled
+    win.chk_program_enabled.setChecked(True)
+
+    win.trigger._handle(MxEvent.from_dict({"type": EV_MOUSE_DOWN, "a": BTN_X1}), now=2.0)
+    win.trigger._handle(MxEvent.from_dict({"type": EV_MOUSE_UP, "a": BTN_X1}), now=2.05)
+    assert any(name == "play" for name, _, _ in eng.calls)
+    assert [(event.type, event.a) for event in eng._macro] == [
+        (EV_MOUSE_DOWN, BTN_LEFT), (EV_MOUSE_UP, BTN_LEFT),
+        (EV_MOUSE_DOWN, BTN_RIGHT), (EV_SLEEP, 100000),
+        (EV_MOUSE_UP, BTN_RIGHT),
+    ]
+    win.close()
+    shutil.rmtree(tmp, ignore_errors=True)
+
+
+def test_script_program_persists_editable_source_and_trigger():
+    win, _, tmp = make_window()
+    win.create_program("script_one", "script")
+    source = "down left\nup left\nsleep 100\n"
+    win.edit_program_script.setPlainText(source)
+    assert win.save_macro()
+    program = win.store.load_program(win.profile.name, "script_one")
+    assert program["mode"] == "script"
+    assert program["source"] == source
+    binding = next(b for b in win.trigger.bindings if b.param == "script_one")
+    assert binding.key == -BTN_X1
+    assert binding.action == ActionType.RUN_SCRIPT
+    win.close()
+    shutil.rmtree(tmp, ignore_errors=True)
+
+
+def test_program_rename_moves_storage_and_trigger():
+    win, _, tmp = make_window()
+    win.create_program("old_name", "script")
+    win.edit_program_script.setPlainText("click left\n")
+    assert win.save_macro()
+
+    win.edit_macro_name.setText("new_name")
+    assert win.save_macro()
+    assert win.store.load_program(win.profile.name, "old_name") is None
+    program = win.store.load_program(win.profile.name, "new_name")
+    assert program["source"] == "click left\n"
+    assert win.store.list_macros(win.profile.name) == ["new_name"]
+    binding = next(b for b in win.trigger.bindings if b.param == "new_name")
+    assert binding.action == ActionType.RUN_SCRIPT
+    assert not any(b.param == "old_name" for b in win.trigger.bindings)
     win.close()
     shutil.rmtree(tmp, ignore_errors=True)
 
 
 def test_record_preview_and_save():
     win, eng, tmp = make_window()
+    win.create_program("spray_ak", "record")
     eng._rec = sample_events()
     win._fill_preview()
+    win.macro_events = list(win.recorded_events)
     assert win.table_rec.rowCount() == 46
 
-    win.edit_macro_name.setText("spray_ak")
     win.save_macro()
     # 压缩：40 条移动里 1px 间隔的会被合并
     assert 0 < len(win.macro_events) < 46
     assert win.list_macros.count() == 1
+    stored = win.store.load_program(win.profile.name, "spray_ak")
+    assert stored["mode"] == "record"
     win.close()
     shutil.rmtree(tmp, ignore_errors=True)
 
 
 def test_editor_timeline_edit():
     win, eng, tmp = make_window()
+    win.create_program("m1", "record")
     eng._rec = sample_events()
-    win.edit_macro_name.setText("m1")
+    win._fill_preview()
+    win.macro_events = list(win.recorded_events)
     win.save_macro()
     win.load_macro("m1")
     assert win.table_edit.rowCount() == len(win.macro_events)

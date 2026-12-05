@@ -2,13 +2,14 @@
 from __future__ import annotations
 
 from PySide6.QtCore import Qt, Signal, QPoint, QSize
-from PySide6.QtGui import QColor, QFont, QPainter, QPixmap, QMouseEvent
+from PySide6.QtGui import QColor, QFont, QPainter, QPainterPath, QPixmap, QMouseEvent, QPen
 from PySide6.QtWidgets import (
     QHBoxLayout, QLabel, QPushButton, QSizeGrip, QVBoxLayout, QWidget,
     QPlainTextEdit, QFrame,
 )
 
 from .theme import ACCENT, BORDER, TEXT, TEXT_DIM, TITLE_BAR_QSS
+from ..engine import BTN_LEFT, BTN_MIDDLE, BTN_RIGHT, BTN_X1, BTN_X2
 
 
 # ============================== 标题栏 =====================================
@@ -259,3 +260,113 @@ class StatusDot(QWidget):
         p.setBrush(QColor(self._color))
         p.setPen(Qt.NoPen)
         p.drawEllipse(1, 1, 8, 8)
+
+
+class MouseDiagram(QWidget):
+    """Top-view mouse illustration with live physical-button highlighting."""
+
+    BUTTONS = (
+        (BTN_LEFT, "左键"), (BTN_RIGHT, "右键"), (BTN_MIDDLE, "中键"),
+        (BTN_X1, "侧键1"), (BTN_X2, "侧键2"),
+    )
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self._pressed: set[int] = set()
+        self.setMinimumSize(260, 350)
+        self.setToolTip("亮起的区域表示当前物理按下的鼠标按键")
+
+    def set_button_state(self, mask: int, pressed: bool):
+        if pressed:
+            self._pressed.add(int(mask))
+        else:
+            self._pressed.discard(int(mask))
+        self.update()
+
+    def is_pressed(self, mask: int) -> bool:
+        return int(mask) in self._pressed
+
+    def pressed_buttons(self) -> set[int]:
+        return set(self._pressed)
+
+    def _paint_button(self, painter, path, mask, label):
+        if mask in self._pressed:
+            painter.setPen(QPen(QColor("#38BDF8"), 5))
+            painter.setBrush(QColor(14, 165, 233, 210))
+            painter.drawPath(path)
+            painter.setPen(QPen(QColor("#BAE6FD"), 1.4))
+            painter.setBrush(QColor("#0EA5E9"))
+            painter.drawPath(path)
+            text_color = QColor("#F8FAFC")
+        else:
+            painter.setPen(QPen(QColor("#29496F"), 1.2))
+            painter.setBrush(QColor("#17263D"))
+            painter.drawPath(path)
+            text_color = QColor("#A9BCD2")
+        painter.setPen(text_color)
+        painter.setFont(QFont("Microsoft YaHei UI", 9, QFont.DemiBold))
+        painter.drawText(path.boundingRect(), Qt.AlignCenter, label)
+
+    def paintEvent(self, event):
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.Antialiasing)
+        painter.setRenderHint(QPainter.TextAntialiasing)
+        painter.fillRect(self.rect(), QColor("#0F172A"))
+
+        sx = max(0.1, min((self.width() - 22) / 300.0, (self.height() - 22) / 430.0))
+        painter.translate((self.width() - 300 * sx) / 2, (self.height() - 430 * sx) / 2)
+        painter.scale(sx, sx)
+
+        body = QPainterPath()
+        body.moveTo(150, 24)
+        body.cubicTo(82, 24, 48, 72, 49, 147)
+        body.lineTo(57, 296)
+        body.cubicTo(60, 350, 98, 378, 150, 382)
+        body.cubicTo(202, 378, 240, 350, 243, 296)
+        body.lineTo(251, 147)
+        body.cubicTo(252, 72, 218, 24, 150, 24)
+        body.closeSubpath()
+        painter.setPen(QPen(QColor("#31547D"), 2.2))
+        painter.setBrush(QColor("#101B2D"))
+        painter.drawPath(body)
+
+        left = QPainterPath()
+        left.moveTo(145, 40)
+        left.cubicTo(116, 39, 91, 42, 77, 55)
+        left.cubicTo(66, 66, 64, 90, 67, 115)
+        left.lineTo(70, 136)
+        left.lineTo(145, 136)
+        left.closeSubpath()
+        right = QPainterPath()
+        right.moveTo(155, 40)
+        right.cubicTo(184, 39, 209, 42, 223, 55)
+        right.cubicTo(234, 66, 236, 90, 233, 115)
+        right.lineTo(230, 136)
+        right.lineTo(155, 136)
+        right.closeSubpath()
+        self._paint_button(painter, left, BTN_LEFT, "左键")
+        self._paint_button(painter, right, BTN_RIGHT, "右键")
+
+        wheel_region = QPainterPath()
+        wheel_region.addRoundedRect(137, 61, 26, 67, 10, 10)
+        self._paint_button(painter, wheel_region, BTN_MIDDLE, "")
+        painter.setPen(QPen(QColor("#0B1220" if BTN_MIDDLE in self._pressed else "#7088A5"), 1.5))
+        painter.setBrush(QColor("#DBEAFE" if BTN_MIDDLE in self._pressed else "#2D4361"))
+        painter.drawRoundedRect(143, 69, 14, 43, 6, 6)
+        painter.setPen(QPen(QColor("#7890AA"), 1))
+        painter.drawLine(150, 117, 150, 135)
+        painter.setPen(QColor("#A9BCD2"))
+        painter.setFont(QFont("Microsoft YaHei UI", 8, QFont.DemiBold))
+        painter.drawText(116, 155, 68, 18, Qt.AlignCenter, "中键 / 滚轮")
+
+        side1 = QPainterPath()
+        side1.addRoundedRect(48, 167, 40, 25, 8, 8)
+        side2 = QPainterPath()
+        side2.addRoundedRect(50, 201, 40, 25, 8, 8)
+        self._paint_button(painter, side1, BTN_X1, "侧键1")
+        self._paint_button(painter, side2, BTN_X2, "侧键2")
+
+        painter.setPen(QColor("#647A94"))
+        painter.setFont(QFont("Microsoft YaHei UI", 9))
+        painter.drawText(85, 412, 130, 18, Qt.AlignCenter, "物理按键实时状态")
+        painter.end()

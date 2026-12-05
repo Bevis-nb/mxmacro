@@ -22,7 +22,10 @@ from enum import Enum
 
 from PySide6.QtCore import QObject, QTimer, Qt, Signal
 
-from .engine import BTN_LEFT, BTN_RIGHT, BTN_MIDDLE, BTN_X1, BTN_X2
+from .engine import (
+    BTN_LEFT, BTN_RIGHT, BTN_MIDDLE, BTN_X1, BTN_X2,
+    EV_KEY_DOWN, EV_KEY_UP, EV_MOUSE_DOWN, EV_MOUSE_UP,
+)
 
 
 class Gesture(str, Enum):
@@ -161,6 +164,7 @@ class TriggerManager(QObject):
         self._blocked_keys: set[int] = set()
         self._blocked_btns: set[int] = set()
         self._script_hook = None      # 由主窗口注入：fn(name) -> bool
+        self._macro_hook = None       # 由主窗口注入：fn(name, loops, speed) -> bool
         self._profile_hook = None     # 由主窗口注入：fn(name)
         self._last_poll_us = 0.0
 
@@ -181,12 +185,17 @@ class TriggerManager(QObject):
     def set_script_hook(self, fn):
         self._script_hook = fn
 
+    def set_macro_hook(self, fn):
+        self._macro_hook = fn
+
     def set_profile_hook(self, fn):
         self._profile_hook = fn
 
     # ---------------------------------------------------------------- 绑定管理
     def set_bindings(self, bindings: list[Binding]):
-        self.bindings = [b for b in bindings if b.enabled]
+        # Keep disabled rows as part of the editable rule set; dispatch and
+        # input blocking below explicitly ignore them.
+        self.bindings = list(bindings)
         self.states.clear()
         self._turbo_map.clear()
         self._sync_blocking()
@@ -204,7 +213,7 @@ class TriggerManager(QObject):
         """把 swallow 的按键告诉引擎，让它们从游戏里被吞掉"""
         want_keys, want_btns = set(), set()
         for b in self.bindings:
-            if not b.swallow:
+            if not b.enabled or not b.swallow:
                 continue
             if is_mouse_binding(b.key):
                 want_btns.add(-b.key)
@@ -258,6 +267,14 @@ class TriggerManager(QObject):
         return None
 
     def _handle(self, ev, now: float):
+        # Physical mouse state is a device-wide view, not a binding view. Emit it
+        # even when a button has no rule or macro triggers are paused, so the
+        # home-page mouse diagram remains a truthful live indicator.
+        if ev.type in (EV_MOUSE_DOWN, EV_MOUSE_UP):
+            pressed = ev.type == EV_MOUSE_DOWN
+            for mask in (BTN_LEFT, BTN_RIGHT, BTN_MIDDLE, BTN_X1, BTN_X2):
+                if ev.a & mask:
+                    self.state_changed.emit(str(-mask), pressed)
         if not self.enabled:
             return
         # 先推进时间：长按 / 连击窗口到点就触发，与"当前这条事件绑没绑"无关
@@ -265,12 +282,11 @@ class TriggerManager(QObject):
         key = self._key_of(ev)
         if key is None:
             return
-        rules = [b for b in self.bindings if b.key == key]
+        rules = [b for b in self.bindings if b.enabled and b.key == key]
         if not rules:
             return
 
         st = self.states.setdefault(key, _KeyState())
-        from .engine import EV_KEY_DOWN, EV_KEY_UP, EV_MOUSE_DOWN, EV_MOUSE_UP
         pressed = ev.type in (EV_KEY_DOWN, EV_MOUSE_DOWN)
 
         # 引擎自注入的抬起不应算作物理抬起
@@ -280,7 +296,8 @@ class TriggerManager(QObject):
             st.is_down = True
             st.down_at = now
             st.hold_fired = False
-            self.state_changed.emit(str(key), True)
+            if key >= 0:  # mouse state was emitted for every physical event above
+                self.state_changed.emit(str(key), True)
             self._fire(rules, Gesture.HOLD_START, now)
             for b in rules:
                 if b.gesture == Gesture.TURBO:
@@ -291,7 +308,8 @@ class TriggerManager(QObject):
                 return
             st.is_down = False
             held_ms = (now - st.down_at) * 1000.0
-            self.state_changed.emit(str(key), False)
+            if key >= 0:  # mouse state was emitted for every physical event above
+                self.state_changed.emit(str(key), False)
 
             # 长按结束
             self._pending_hold.pop(key, None)
@@ -333,7 +351,7 @@ class TriggerManager(QObject):
                 self._pending_hold.pop(key, None)
                 continue
             for b in self.bindings:
-                if b.key != key or b.gesture != Gesture.HOLD:
+                if not b.enabled or b.key != key or b.gesture != Gesture.HOLD:
                     continue
                 if not st.hold_fired and (now - down_at) * 1000.0 >= b.hold_ms:
                     st.hold_fired = True
@@ -354,7 +372,7 @@ class TriggerManager(QObject):
         due = [k for k, t in self._turbo_map.items() if now >= t]
         for key in due:
             for b in self.bindings:
-                if b.key == key and b.gesture == Gesture.TURBO:
+                if b.enabled and b.key == key and b.gesture == Gesture.TURBO:
                     self._exec(b, now)
                     self._turbo_map[key] = now + b.turbo_ms / 1000.0
                     break
@@ -368,7 +386,12 @@ class TriggerManager(QObject):
     def _exec(self, b: Binding, now: float):
         try:
             if b.action == ActionType.PLAY_MACRO:
-                self.engine.play(loops=b.loops, speed=b.speed)
+                if self._macro_hook and b.macro:
+                    ok = self._macro_hook(b.macro, b.loops, b.speed)
+                    if not ok:
+                        raise RuntimeError(f"找不到可播放的宏：{b.macro}")
+                else:
+                    self.engine.play(loops=b.loops, speed=b.speed)
                 self.action_fired.emit("play_macro", f"播放宏 {b.macro or '(内置)'}")
             elif b.action == ActionType.TOGGLE_MACRO:
                 st = self.states.setdefault(b.key, _KeyState())
@@ -377,7 +400,12 @@ class TriggerManager(QObject):
                     st.toggle_state = False
                     self.action_fired.emit("toggle_macro", "停止宏")
                 else:
-                    self.engine.play(loops=0, speed=b.speed)
+                    if self._macro_hook and b.macro:
+                        ok = self._macro_hook(b.macro, 0, b.speed)
+                        if not ok:
+                            raise RuntimeError(f"找不到可播放的宏：{b.macro}")
+                    else:
+                        self.engine.play(loops=0, speed=b.speed)
                     st.toggle_state = True
                     self.action_fired.emit("toggle_macro", "循环播放宏")
             elif b.action == ActionType.RAPID_FIRE:
