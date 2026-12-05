@@ -1,7 +1,7 @@
 """按前台窗口自动切换配置档案。
 
 用途：不同游戏 / 程序用不同宏组合，切到该窗口即自动生效。
-实现：轮询 GetForegroundWindow（默认 500ms，开销可以忽略），
+实现：轮询 GetForegroundWindow（默认 150ms，开销可以忽略），
       匹配进程名或窗口标题关键字。
 """
 from __future__ import annotations
@@ -55,7 +55,7 @@ class WindowWatcher(QObject):
         self._last = ("", "")
         self._last_profile = ""
         self._timer = QTimer(self)
-        self._timer.setInterval(500)
+        self._timer.setInterval(150)
         self._timer.timeout.connect(self._poll)
 
     def start(self):
@@ -69,7 +69,7 @@ class WindowWatcher(QObject):
         self.rules = rules or []
 
     def _poll(self):
-        if not self.enabled or not self.rules:
+        if not self.enabled:
             return
         proc, title = foreground_info()
         if (proc, title) != self._last:

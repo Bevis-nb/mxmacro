@@ -97,6 +97,8 @@ class Binding:
     hold_ms: int = 350             # 长按判定阈值
     turbo_ms: int = 40             # 按住循环间隔
     enabled: bool = True
+    window_process: str = ""       # 仅在该进程前台时生效；空值表示不限
+    window_title: str = ""         # 标题关键字，可选
 
     def __post_init__(self):
         # PySide 的 combo.currentData() 可能返回普通 str，这里统一归一化
@@ -111,6 +113,7 @@ class Binding:
             "loops": self.loops, "speed": self.speed, "param": self.param,
             "swallow": self.swallow, "hold_ms": self.hold_ms,
             "turbo_ms": self.turbo_ms, "enabled": self.enabled,
+            "window_process": self.window_process, "window_title": self.window_title,
         }
 
     @staticmethod
@@ -127,6 +130,8 @@ class Binding:
             hold_ms=int(d.get("hold_ms", 350)),
             turbo_ms=int(d.get("turbo_ms", 40)),
             enabled=bool(d.get("enabled", True)),
+            window_process=str(d.get("window_process", "") or ""),
+            window_title=str(d.get("window_title", "") or ""),
         )
 
 
@@ -163,6 +168,8 @@ class TriggerManager(QObject):
         self.double_ms = 600        # 连击判定窗口
         self._blocked_keys: set[int] = set()
         self._blocked_btns: set[int] = set()
+        self.active_process = ""
+        self.active_title = ""
         self._script_hook = None      # 由主窗口注入：fn(name) -> bool
         self._macro_hook = None       # 由主窗口注入：fn(name, loops, speed) -> bool
         self._profile_hook = None     # 由主窗口注入：fn(name)
@@ -191,6 +198,33 @@ class TriggerManager(QObject):
     def set_profile_hook(self, fn):
         self._profile_hook = fn
 
+    def set_active_window(self, process: str, title: str):
+        process, title = str(process or ""), str(title or "")
+        if (process, title) == (self.active_process, self.active_title):
+            return
+        old_process = self.active_process.casefold()
+        old_scope = tuple(self._window_matches(binding) for binding in self.bindings)
+        self.active_process, self.active_title = process, title
+        new_scope = tuple(self._window_matches(binding) for binding in self.bindings)
+        # Never complete a gesture across processes; a title change only resets
+        # state if it actually changes which title-scoped rules are eligible.
+        if old_process != process.casefold() or old_scope != new_scope:
+            self.states.clear()
+            self._pending_hold.clear()
+            self._turbo_map.clear()
+        self._sync_blocking()
+
+    def _window_matches(self, binding: Binding) -> bool:
+        process = (binding.window_process or "").strip().casefold()
+        title = (binding.window_title or "").strip().casefold()
+        active_process = self.active_process.strip().casefold()
+        active_title = self.active_title.casefold()
+        if process and process != active_process:
+            return False
+        if title and title not in active_title:
+            return False
+        return True
+
     # ---------------------------------------------------------------- 绑定管理
     def set_bindings(self, bindings: list[Binding]):
         # Keep disabled rows as part of the editable rule set; dispatch and
@@ -213,7 +247,8 @@ class TriggerManager(QObject):
         """把 swallow 的按键告诉引擎，让它们从游戏里被吞掉"""
         want_keys, want_btns = set(), set()
         for b in self.bindings:
-            if not b.enabled or not b.swallow:
+            if (not self.enabled or not b.enabled or not b.swallow
+                    or not self._window_matches(b)):
                 continue
             if is_mouse_binding(b.key):
                 want_btns.add(-b.key)
@@ -282,7 +317,8 @@ class TriggerManager(QObject):
         key = self._key_of(ev)
         if key is None:
             return
-        rules = [b for b in self.bindings if b.enabled and b.key == key]
+        rules = [b for b in self.bindings
+                 if b.enabled and b.key == key and self._window_matches(b)]
         if not rules:
             return
 
@@ -351,7 +387,8 @@ class TriggerManager(QObject):
                 self._pending_hold.pop(key, None)
                 continue
             for b in self.bindings:
-                if not b.enabled or b.key != key or b.gesture != Gesture.HOLD:
+                if (not b.enabled or b.key != key or b.gesture != Gesture.HOLD
+                        or not self._window_matches(b)):
                     continue
                 if not st.hold_fired and (now - down_at) * 1000.0 >= b.hold_ms:
                     st.hold_fired = True
@@ -372,7 +409,8 @@ class TriggerManager(QObject):
         due = [k for k, t in self._turbo_map.items() if now >= t]
         for key in due:
             for b in self.bindings:
-                if b.enabled and b.key == key and b.gesture == Gesture.TURBO:
+                if (b.enabled and b.key == key and b.gesture == Gesture.TURBO
+                        and self._window_matches(b)):
                     self._exec(b, now)
                     self._turbo_map[key] = now + b.turbo_ms / 1000.0
                     break

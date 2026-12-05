@@ -14,7 +14,7 @@ from mxmacro.engine import (BTN_LEFT, BTN_RIGHT, BTN_X1, CH_LOGITECH, CH_SENDINP
                             EV_MOUSE_DOWN, EV_MOUSE_MOVE, EV_MOUSE_UP, EV_SLEEP,
                             FLAG_ABSOLUTE, MxEvent)  # noqa: E402
 from mxmacro.profiles import Paths, ProfileStore  # noqa: E402
-from mxmacro.trigger import ActionType  # noqa: E402
+from mxmacro.trigger import ActionType, Binding, Gesture  # noqa: E402
 from mxmacro.ui.main_window import MainWindow  # noqa: E402
 
 from tests.fake_engine import FakeEngine  # noqa: E402
@@ -109,6 +109,40 @@ def test_flow_program_example_binds_to_mouse_side_button_1():
         (EV_MOUSE_DOWN, BTN_RIGHT), (EV_SLEEP, 100000),
         (EV_MOUSE_UP, BTN_RIGHT),
     ]
+    win.close()
+    shutil.rmtree(tmp, ignore_errors=True)
+
+
+def test_new_program_mode_is_decided_when_editor_is_saved():
+    win, _, tmp = make_window()
+    win._prepare_program_editor("save_as_flow")
+    assert win.current_macro == ""
+    assert not any(b.macro == "save_as_flow" or b.param == "save_as_flow"
+                   for b in win.trigger.bindings)
+
+    win.macro_mode_tabs.setCurrentIndex(2)
+    assert win.save_macro()
+    program = win.store.load_program(win.profile.name, "save_as_flow")
+    assert program["mode"] == "flow"
+    assert win.current_macro == "save_as_flow"
+    win.close()
+    shutil.rmtree(tmp, ignore_errors=True)
+
+
+def test_binding_table_shows_enabled_state_and_window_scope():
+    win, _, tmp = make_window()
+    binding = Binding(
+        key=-BTN_X1, gesture=Gesture.TAP, action=ActionType.PLAY_MACRO,
+        macro="arena_macro", window_process="game.exe", window_title="Arena",
+    )
+    win.trigger.bindings = [binding]
+    win._refresh_bindings()
+    assert win.table_bind.columnCount() == 7
+    assert win.table_bind.item(0, 0).text() == "开🟢"
+    assert win.table_bind.item(0, 5).text() == "game.exe · Arena"
+    binding.enabled = False
+    win._refresh_bindings()
+    assert win.table_bind.item(0, 0).text() == "关🔴"
     win.close()
     shutil.rmtree(tmp, ignore_errors=True)
 

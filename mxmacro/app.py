@@ -14,7 +14,7 @@ from .osd import Osd
 from .profiles import Paths, ProfileStore, WindowRule
 from .ui.main_window import MainWindow
 from .ui.theme import QSS
-from .window_watch import WindowWatcher
+from .window_watch import WindowWatcher, foreground_info
 
 
 def is_admin() -> bool:
@@ -57,8 +57,10 @@ class AppContext:
 
         self.watcher = WindowWatcher()
         self.watcher.set_rules([WindowRule.from_dict(r) for r in self.win.profile.window_rules])
+        self.win.window_rules_changed.connect(self.watcher.set_rules)
         self.watcher.profile_wanted.connect(self.switch_profile)
         self.watcher.foreground_changed.connect(self._on_foreground)
+        self._on_foreground(*foreground_info())
         self.watcher.start()
 
         # 主窗口切档案时同步托盘菜单 / 窗口规则 / OSD 提示
@@ -96,6 +98,7 @@ class AppContext:
         self._switch_from_ui(name)
 
     def _on_foreground(self, proc: str, title: str):
+        self.win.trigger.set_active_window(proc, title)
         self.tray.set_status(f"{self.win.profile.name} · {proc or '桌面'}")
 
     def _sync_all(self):

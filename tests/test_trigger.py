@@ -144,9 +144,55 @@ def test_unblock_on_removal():
     assert any(c[0] == "block_mouse" and c[1][1] is False for c in r.eng.calls)
 
 
+def test_window_scoped_binding():
+    binding = Binding(
+        key=-BTN_X1, gesture=Gesture.TAP, action=ActionType.PLAY_MACRO,
+        window_process="game.exe", window_title="arena",
+    )
+    r = Rig(binding)
+    r.tm.set_active_window("notepad.exe", "Untitled - Notepad")
+    r.press(80.0)
+    r.release(80.05)
+    assert r.fired == []
+    assert not any(c[0] == "block_mouse" and c[1] == (BTN_X1, True)
+                   for c in r.eng.calls)
+
+    r.tm.set_active_window("GAME.EXE", "My Arena Match")
+    r.press(81.0)
+    r.release(81.05)
+    assert r.fired == ["play_macro"]
+    assert any(c[0] == "block_mouse" and c[1] == (BTN_X1, True)
+               for c in r.eng.calls)
+
+
+def test_window_title_updates_preserve_or_reset_gestures_by_scope():
+    unscoped_title = Binding(
+        key=-BTN_X1, gesture=Gesture.HOLD, action=ActionType.PLAY_MACRO,
+        window_process="game.exe",
+    )
+    r = Rig(unscoped_title)
+    r.tm.set_active_window("game.exe", "Arena 1")
+    r.press(82.0)
+    r.tm.set_active_window("GAME.EXE", "Arena 2")
+    assert r.tm.states[-BTN_X1].is_down
+    r.tm.set_active_window("other.exe", "Window")
+    assert not r.tm.states
+
+    title_scoped = Binding(
+        key=-BTN_X1, gesture=Gesture.HOLD, action=ActionType.PLAY_MACRO,
+        window_process="game.exe", window_title="Arena",
+    )
+    r = Rig(title_scoped)
+    r.tm.set_active_window("game.exe", "Arena 1")
+    r.press(83.0)
+    r.tm.set_active_window("game.exe", "Desktop")
+    assert not r.tm.states
+
+
 def test_binding_roundtrip():
     b = Binding(key=-BTN_X1, gesture=Gesture.TURBO, action=ActionType.RAPID_FIRE,
-                macro="m1", loops=3, speed=1.5, turbo_ms=25, swallow=False)
+                macro="m1", loops=3, speed=1.5, turbo_ms=25, swallow=False,
+                window_process="game.exe", window_title="Arena")
     d = b.to_dict()
     b2 = Binding.from_dict(d)
     assert b2.to_dict() == d
