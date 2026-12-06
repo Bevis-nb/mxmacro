@@ -1,30 +1,38 @@
-"""主窗口：录制 / 宏库 / 编辑器 / 触发绑定 / 脚本 / 性能 / 设置 / 日志。"""
+"""主窗口：设备首页、程序库与编辑器、触发规则、设置和关于页面。"""
 from __future__ import annotations
 
+import math
 import os
+import sys
 import time
 
-from PySide6.QtCore import Qt, QTimer, Signal, QSize
-from PySide6.QtGui import QAction, QColor, QFont, QIcon, QKeySequence, QShortcut
+from PySide6.QtCore import Qt, QTimer, Signal, QSize, QUrl
+from PySide6.QtGui import QCursor, QDesktopServices, QKeySequence, QShortcut, QTextOption
 from PySide6.QtWidgets import (
-    QApplication, QCheckBox, QComboBox, QDoubleSpinBox, QFileDialog, QFrame,
-    QGridLayout, QGroupBox, QHBoxLayout, QHeaderView, QLabel, QLineEdit,
-    QListWidget, QListWidgetItem, QMainWindow, QMessageBox, QPlainTextEdit,
-    QPushButton, QSizeGrip, QSpinBox, QSplitter, QTabWidget, QTableWidget,
-    QTableWidgetItem, QTextEdit, QVBoxLayout, QWidget, QAbstractItemView,
+    QApplication, QCheckBox, QComboBox, QDialog, QDoubleSpinBox,
+    QFileDialog, QFrame, QGridLayout, QGroupBox, QHBoxLayout,
+    QHeaderView, QLabel, QLineEdit, QListWidget, QListWidgetItem, QMainWindow,
+    QMessageBox, QPlainTextEdit, QPushButton, QScrollArea, QSizeGrip, QSpinBox,
+    QSplitter, QTabWidget, QTableWidget, QTableWidgetItem, QTextEdit, QVBoxLayout,
+    QWidget, QAbstractItemView,
 )
 
 from ..engine import (
-    BTN_NAMES, CH_AUTO, CH_LOGITECH, CH_SENDINPUT, CH_YJS, CHANNEL_NAMES,
+    BTN_NAMES, BTN_X1, CH_AUTO, CH_LOGITECH, CH_SENDINPUT, CH_YJS, CHANNEL_NAMES,
     EV_KEY_DOWN, EV_KEY_UP, EV_MOUSE_DOWN, EV_MOUSE_MOVE, EV_MOUSE_UP,
     EV_MOUSE_WHEEL, EV_SLEEP, MxEvent, EngineError, EngineUnavailable,
 )
-from ..keys import describe, vk_name
+from ..keys import LETTER_KEYS, describe, vk_name
 from ..profiles import Paths, Profile, ProfileStore, MacroInfo, WindowRule
 from ..script_engine import ScriptRunner, check_syntax
+from ..programs import (
+    DEFAULT_FLOW_STEPS, DEFAULT_SCRIPT_SOURCE, FLOW_ACTIONS, MAX_FLOW_DELAY_MS,
+    PROGRAM_MODES, compile_flow_steps, flow_delay_bounds_ms, flow_delay_expected_us,
+)
 from ..trigger import ActionType, Binding, Gesture, TriggerManager, is_mouse_binding
-from .theme import QSS, ACCENT, BORDER, ERR, OK, PANEL, TEXT, TEXT_DIM, WARN
-from .widgets import HotkeyBox, LabeledSlider, LogView, StatusDot, TitleBar
+from ..tray import make_icon
+from .theme import ERR, OK, WARN, qss_for
+from .widgets import HotkeyBox, LabeledSlider, LogView, MouseDiagram, StatusDot, TitleBar
 
 
 CHANNEL_ITEMS = [
@@ -34,8 +42,16 @@ CHANNEL_ITEMS = [
     ("系统 SendInput（最通用）", CH_SENDINPUT),
 ]
 
+PROGRAM_GESTURE_ITEMS = [
+    ("按下", Gesture.PRESS),
+    ("抬起", Gesture.RELEASE),
+    ("点击", Gesture.TAP),
+]
+
 GESTURE_ITEMS = [
-    ("单击", Gesture.TAP),
+    ("点击", Gesture.TAP),
+    ("按下", Gesture.PRESS),
+    ("抬起", Gesture.RELEASE),
     ("双击", Gesture.DOUBLE_TAP),
     ("三连击", Gesture.TRIPLE_TAP),
     ("长按", Gesture.HOLD),
@@ -44,43 +60,102 @@ GESTURE_ITEMS = [
     ("长按松开", Gesture.HOLD_RELEASE),
 ]
 
-ACTION_ITEMS = [
-    ("播放宏（N 次）", ActionType.PLAY_MACRO),
-    ("循环播放（开关式）", ActionType.TOGGLE_MACRO),
-    ("启动连发", ActionType.RAPID_FIRE),
-    ("发送组合键", ActionType.SEND_KEYS),
-    ("切换配置档案", ActionType.SWITCH_PROFILE),
-    ("启用/暂停宏总开关", ActionType.ENGINE_TOGGLE),
-    ("运行脚本函数", ActionType.RUN_SCRIPT),
-    ("仅提示", ActionType.TELL_USER),
-]
+def _bounded_int(value, default, minimum, maximum):
+    try:
+        number = int(value)
+    except (TypeError, ValueError, OverflowError):
+        number = default
+    return min(maximum, max(minimum, number))
+
+
+def _bounded_float(value, default, minimum, maximum):
+    try:
+        number = float(value)
+    except (TypeError, ValueError, OverflowError):
+        number = default
+    if not math.isfinite(number):
+        number = default
+    return min(maximum, max(minimum, number))
+
+
+def _setting_bool(settings, key, default=True):
+    value = settings.get(key, default)
+    if isinstance(value, str):
+        return value.strip().casefold() not in {"", "0", "false", "no", "off"}
+    return bool(value)
+
+
+def _window_rule_text_item(text=""):
+    item = QTableWidgetItem(str(text or ""))
+    item.setToolTip(item.text())
+    return item
+
+
+def _window_rule_check_item(checked=True):
+    item = QTableWidgetItem("")
+    item.setFlags(Qt.ItemIsUserCheckable | Qt.ItemIsEnabled | Qt.ItemIsSelectable)
+    item.setCheckState(Qt.Checked if checked else Qt.Unchecked)
+    return item
 
 
 class MainWindow(QMainWindow):
+    window_rules_changed = Signal(object)
+    log_requested = Signal(int, str)
+
     def __init__(self, engine, store: ProfileStore, paths: Paths):
         super().__init__()
         self.engine = engine
         self.store = store
         self.paths = paths
-        self.profile: Profile = store.load(store.load_settings().get("profile", "default"))
+        loaded_settings = store.load_settings()
+        self.app_settings = loaded_settings if isinstance(loaded_settings, dict) else {}
+        self.theme_mode = str(self.app_settings.get("theme", "light")).casefold()
+        if self.theme_mode not in {"light", "dark"}:
+            self.theme_mode = "light"
+        profile_name = self.app_settings.get("profile", "default")
+        if not isinstance(profile_name, str) or not profile_name.strip():
+            profile_name = "default"
+        self.profile: Profile = store.load(profile_name)
+        self._normalize_profile_values()
         self.current_macro: str = ""
+        self.current_program_mode: str = "record"
+        self.current_program_legacy = False
         self.macro_events: list[MxEvent] = []
+        self.recorded_events: list[MxEvent] = []
         self.recording_marker = 0
         self._really_quit = False
         self._ui_ready = False
-        
+        self._loading_program = False
+        self._loading_program_detail = False
+        self._program_detail_dirty = False
+        self._recording_started_at = None
+        self.mouse_monitor_enabled = True
+        self._driver_test_state = None
+        self._script_runner: ScriptRunner | None = None
+        self._program_editor_trigger_state: bool | None = None
+
         self.setWindowTitle("MX Macro")
+        self.setAttribute(Qt.WA_TranslucentBackground, True)
         self.setWindowFlags(Qt.FramelessWindowHint | Qt.Window)
-        self.resize(1240, 820)
-        self.setMinimumSize(1080, 700)
+        self.setWindowIcon(make_icon())
+        app = QApplication.instance()
+        if app is not None:
+            app.setWindowIcon(self.windowIcon())
+        self.resize(1360, 760)
+        self.setMinimumSize(1120, 680)
 
         self.log_view: LogView | None = None
         self.trigger = TriggerManager(engine, self)
         self.trigger.set_script_hook(self._run_script_by_name)
+        self.trigger.set_macro_hook(self._play_bound_program)
         self.trigger.set_profile_hook(self._switch_profile)
         self.trigger.action_fired.connect(self._on_action_fired)
 
         self._build_ui()
+        self._apply_theme()
+        self.log_requested.connect(self._append_log)
+        self.trigger.state_changed.connect(self._on_mouse_state_changed)
+        self.trigger.poll_stats.connect(self._on_poll_stats)
         self._load_profile_into_ui()
         self.trigger.start()
         self._start_timers()
@@ -89,77 +164,860 @@ class MainWindow(QMainWindow):
         self._ui_ready = True
         self.log(f"引擎 v{engine.version} 就绪 · 通道 {CHANNEL_NAMES.get(engine.active_channel, '?')}", 3)
 
+    def _normalize_profile_values(self):
+        try:
+            channel = int(self.profile.channel)
+        except (TypeError, ValueError, OverflowError):
+            channel = CH_AUTO
+        self.profile.channel = channel if channel in CHANNEL_NAMES else CH_AUTO
+        self.profile.poll_ms = _bounded_int(self.profile.poll_ms, 4, 1, 50)
+        self.profile.speed_mult_x = _bounded_float(self.profile.speed_mult_x, 1.0, 0.1, 5.0)
+        self.profile.speed_mult_y = _bounded_float(self.profile.speed_mult_y, 1.0, 0.1, 5.0)
+        self.profile.random_delay_min_us = _bounded_int(
+            self.profile.random_delay_min_us, 0, 0, 5000
+        )
+        self.profile.random_delay_max_us = _bounded_int(
+            self.profile.random_delay_max_us, 0, 0, 5000
+        )
+        if self.profile.random_delay_max_us < self.profile.random_delay_min_us:
+            self.profile.random_delay_max_us = self.profile.random_delay_min_us
+        raw_bindings = self.profile.bindings
+        self.profile.bindings = (
+            [item for item in raw_bindings if isinstance(item, dict)]
+            if isinstance(raw_bindings, list) else []
+        )
+        raw_rules = self.profile.window_rules
+        self.profile.window_rules = (
+            [item for item in raw_rules if isinstance(item, dict)]
+            if isinstance(raw_rules, list) else []
+        )
+        self.profile.macros = (
+            dict(self.profile.macros) if isinstance(self.profile.macros, dict) else {}
+        )
+        self.profile.osd_enabled = _setting_bool(
+            {"osd": self.profile.osd_enabled}, "osd", True
+        )
+
     # ==================================================================== UI
     def _build_ui(self):
         root = QWidget()
+        root.setObjectName("AppShell")
         self.setCentralWidget(root)
         outer = QVBoxLayout(root)
         outer.setContentsMargins(0, 0, 0, 0)
         outer.setSpacing(0)
 
-        self.title_bar = TitleBar(self, "MX Macro", "鼠标宏引擎 · Pro")
+        workspace = QWidget()
+        workspace.setObjectName("Workspace")
+        workspace_layout = QVBoxLayout(workspace)
+        workspace_layout.setContentsMargins(0, 0, 0, 0)
+        workspace_layout.setSpacing(0)
+
+        self.title_bar = TitleBar(workspace, "MX Macro", "动作工作室 · 鼠标自动化控制台")
         self.title_bar.minimize_clicked.connect(self.showMinimized)
         self.title_bar.maximize_clicked.connect(self._toggle_max)
         self.title_bar.close_clicked.connect(self.close)
-        outer.addWidget(self.title_bar)
+        self.title_bar.theme_clicked.connect(self._toggle_theme)
+        workspace_layout.addWidget(self.title_bar)
 
         body = QWidget()
-        body_lay = QHBoxLayout(body)
-        body_lay.setContentsMargins(12, 10, 12, 10)
-        body_lay.setSpacing(10)
+        body.setObjectName("WorkspaceBody")
+        body_layout = QHBoxLayout(body)
+        body_layout.setContentsMargins(0, 0, 0, 0)
+        body_layout.setSpacing(0)
 
-        # ---------- 左侧：常驻控制 ----------
-        left = QWidget()
-        left.setFixedWidth(268)
-        ll = QVBoxLayout(left)
-        ll.setContentsMargins(0, 0, 0, 0)
-        ll.setSpacing(8)
-
-        ll.addWidget(self._build_status_group())
-        ll.addWidget(self._build_channel_group())
-        ll.addWidget(self._build_macro_play_group())
-        ll.addWidget(self._build_profile_group())
-        ll.addStretch(1)
-        body_lay.addWidget(left)
-
-        # ---------- 右侧：分页 ----------
         self.tabs = QTabWidget()
-        self.tabs.addTab(self._build_record_page(), "录制 / 宏库")
-        self.tabs.addTab(self._build_editor_page(), "宏编辑器")
-        self.tabs.addTab(self._build_binding_page(), "触发绑定")
-        self.tabs.addTab(self._build_script_page(), "脚本")
-        self.tabs.addTab(self._build_perf_page(), "性能")
+        self.tabs.setObjectName("MainTabs")
+        self.tabs.setDocumentMode(True)
+        self.tabs.addTab(self._build_home_page(), "首页")
+        self.tabs.addTab(self._build_macro_page(), "宏编程")
         self.tabs.addTab(self._build_settings_page(), "设置")
-        self.tabs.addTab(self._build_log_page(), "日志")
-        body_lay.addWidget(self.tabs, 1)
+        self.tabs.addTab(self._build_about_page(), "关于")
+        self.tabs.tabBar().hide()
+        self.tabs.currentChanged.connect(self._on_main_page_changed)
 
-        outer.addWidget(body, 1)
+        body_layout.addWidget(self._build_navigation_rail())
 
-        # 状态栏
+        page_host = QWidget()
+        page_host.setObjectName("MainContent")
+        page_layout = QVBoxLayout(page_host)
+        page_layout.setContentsMargins(22, 18, 22, 18)
+        page_layout.setSpacing(12)
+
+        page_header = QHBoxLayout()
+        page_header.setSpacing(12)
+        title_block = QVBoxLayout()
+        title_block.setSpacing(3)
+        self.lbl_page_title = QLabel()
+        self.lbl_page_title.setObjectName("PageTitle")
+        title_block.addWidget(self.lbl_page_title)
+        self.lbl_page_subtitle = QLabel()
+        self.lbl_page_subtitle.setObjectName("PageSubtitle")
+        title_block.addWidget(self.lbl_page_subtitle)
+        page_header.addLayout(title_block, 1)
+        self.lbl_profile_badge = QLabel(f"◉  {self.profile.name}")
+        self.lbl_profile_badge.setObjectName("Badge")
+        self.lbl_profile_badge.setToolTip("当前配置档案")
+        page_header.addWidget(self.lbl_profile_badge, 0, Qt.AlignVCenter)
+        page_layout.addLayout(page_header)
+        page_layout.addWidget(self.tabs, 1)
+        body_layout.addWidget(page_host, 1)
+        workspace_layout.addWidget(body, 1)
+
         bar = QWidget()
-        bar.setFixedHeight(26)
-        bar.setStyleSheet(f"background:#0F172A; border-top:1px solid {BORDER};")
+        bar.setFixedHeight(34)
+        bar.setObjectName("StatusBar")
         bl = QHBoxLayout(bar)
-        bl.setContentsMargins(12, 0, 8, 0)
+        bl.setContentsMargins(16, 0, 12, 0)
         bl.setSpacing(10)
         self.dot = StatusDot()
         bl.addWidget(self.dot)
         self.status_text = QLabel("就绪")
-        self.status_text.setStyleSheet(f"color:{TEXT_DIM}; font-size:11px;")
+        self.status_text.setObjectName("Hint")
         bl.addWidget(self.status_text)
         bl.addStretch(1)
-        self.perf_text = QLabel("轮询 — ms")
-        self.perf_text.setStyleSheet(f"color:{TEXT_DIM}; font-size:11px;")
+        self.perf_text = QLabel("轮询间隔 4 ms")
+        self.perf_text.setObjectName("Hint")
         bl.addWidget(self.perf_text)
         grip = QSizeGrip(bar)
         bl.addWidget(grip, 0, Qt.AlignRight)
-        outer.addWidget(bar)
+        workspace_layout.addWidget(bar)
+        outer.addWidget(workspace, 1)
+
+        self._on_main_page_changed(self.tabs.currentIndex())
+        self._build_program_editor_dialog()
+        self._build_window_rules_dialog()
 
         QShortcut(QKeySequence("F5"), self, activated=self.start_record)
         QShortcut(QKeySequence("F6"), self, activated=self.stop_record)
         QShortcut(QKeySequence("F7"), self, activated=self.play_macro)
         QShortcut(QKeySequence("F8"), self, activated=self.stop_play)
         QShortcut(QKeySequence("Ctrl+S"), self, activated=self.save_macro)
+
+    def _build_navigation_rail(self):
+        rail = QWidget()
+        rail.setObjectName("NavRail")
+        rail.setFixedWidth(68)
+        layout = QVBoxLayout(rail)
+        layout.setContentsMargins(10, 16, 10, 14)
+        layout.setSpacing(10)
+
+        logo = QLabel("MX")
+        logo.setObjectName("NavLogo")
+        logo.setAlignment(Qt.AlignCenter)
+        logo.setFixedSize(44, 44)
+        layout.addWidget(logo, 0, Qt.AlignHCenter)
+        layout.addSpacing(12)
+
+        self.nav_buttons = []
+        nav_items = (("⌂", "首页"), ("▤", "宏编程"), ("⚙", "设置"), ("ⓘ", "关于"))
+        for index, (icon, label) in enumerate(nav_items):
+            button = QPushButton(icon)
+            button.setObjectName("NavButton")
+            button.setCheckable(True)
+            button.setFixedSize(44, 44)
+            button.setToolTip(label)
+            button.clicked.connect(
+                lambda _checked=False, page=index: self._set_main_page(page)
+            )
+            layout.addWidget(button, 0, Qt.AlignHCenter)
+            self.nav_buttons.append(button)
+        layout.addStretch(1)
+        return rail
+
+    def _set_main_page(self, index):
+        self.tabs.setCurrentIndex(index)
+
+    def _on_main_page_changed(self, index):
+        page_info = (
+            ("设备概览", "实时查看鼠标输入与宏运行状态"),
+            ("宏编程", "管理程序、编辑脚本并配置触发范围"),
+            ("设置中心", "集中调整驱动、速度、性能与日志"),
+            ("项目简介", "为重复性鼠标与键盘操作提供自动化工具"),
+        )
+        if 0 <= index < len(page_info):
+            title, subtitle = page_info[index]
+            self.lbl_page_title.setText(title)
+            self.lbl_page_subtitle.setText(subtitle)
+        for page, button in enumerate(self.nav_buttons):
+            button.setChecked(page == index)
+
+    def _build_home_page(self):
+        page = QWidget()
+        outer = QVBoxLayout(page)
+        outer.setContentsMargins(16, 12, 16, 14)
+        outer.setSpacing(10)
+
+        hero = QFrame()
+        hero.setObjectName("HomeHero")
+        heading = QHBoxLayout(hero)
+        heading.setContentsMargins(18, 14, 18, 14)
+        heading.setSpacing(12)
+        intro = QVBoxLayout()
+        intro.setSpacing(3)
+        eyebrow = QLabel("LIVE DEVICE MONITOR")
+        eyebrow.setObjectName("Eyebrow")
+        intro.addWidget(eyebrow)
+        title = QLabel("实时鼠标状态")
+        title.setObjectName("HomeTitle")
+        intro.addWidget(title)
+        self.lbl_home_hint = QLabel("按键按下时同步高亮；宏触发独立运行")
+        self.lbl_home_hint.setObjectName("Hint")
+        intro.addWidget(self.lbl_home_hint)
+        heading.addLayout(intro, 1)
+        self.monitor_dot = StatusDot()
+        self.monitor_dot.set_color(OK)
+        heading.addWidget(self.monitor_dot)
+        self.lbl_monitor_status = QLabel("监控中")
+        self.lbl_monitor_status.setObjectName("MonitorState")
+        heading.addWidget(self.lbl_monitor_status)
+        self.btn_monitor_toggle = QPushButton("暂停监控")
+        self.btn_monitor_toggle.setObjectName("Small")
+        self.btn_monitor_toggle.setToolTip("仅暂停首页按键可视化；不会暂停已配置的宏触发。")
+        self.btn_monitor_toggle.clicked.connect(self._toggle_mouse_monitor)
+        heading.addWidget(self.btn_monitor_toggle)
+        outer.addWidget(hero)
+
+        content = QHBoxLayout()
+        content.setSpacing(12)
+        mouse_box = QGroupBox("🖱 实时鼠标")
+        mouse_layout = QVBoxLayout(mouse_box)
+        mouse_layout.setContentsMargins(12, 12, 12, 12)
+        self.mouse_diagram = MouseDiagram()
+        mouse_layout.addWidget(self.mouse_diagram, 1, Qt.AlignCenter)
+        self.home_mouse_status = QLabel("等待物理鼠标输入")
+        self.home_mouse_status.setAlignment(Qt.AlignCenter)
+        self.home_mouse_status.setObjectName("HomeMouseStatus")
+        mouse_layout.addWidget(self.home_mouse_status)
+        content.addWidget(mouse_box, 1)
+
+        controls = QWidget()
+        controls_lay = QVBoxLayout(controls)
+        controls_lay.setContentsMargins(0, 0, 0, 0)
+        controls_lay.setSpacing(8)
+        controls_lay.addWidget(self._build_status_group())
+        controls_lay.addWidget(self._build_macro_play_group())
+        controls_lay.addWidget(self._build_profile_group())
+        controls_lay.addStretch(1)
+
+        scroll = QScrollArea()
+        scroll.setWidgetResizable(True)
+        scroll.setFrameShape(QFrame.NoFrame)
+        scroll.setMinimumWidth(338)
+        scroll.setMaximumWidth(390)
+        scroll.setWidget(controls)
+        content.addWidget(scroll)
+        outer.addLayout(content, 1)
+        return page
+
+    def _build_macro_page(self):
+        page = QWidget()
+        layout = QHBoxLayout(page)
+        layout.setContentsMargins(12, 10, 12, 12)
+        layout.setSpacing(10)
+
+        library = QGroupBox("程序库")
+        library.setObjectName("ProgramLibrary")
+        library.setMinimumWidth(220)
+        library.setMaximumWidth(285)
+        lib_layout = QVBoxLayout(library)
+        lib_layout.setContentsMargins(10, 12, 10, 10)
+        lib_layout.setSpacing(8)
+        self.btn_add_program = QPushButton("＋ 添加程序")
+        self.btn_add_program.setObjectName("Primary")
+        self.btn_add_program.clicked.connect(self._new_program)
+        lib_layout.addWidget(self.btn_add_program)
+        self.search_program = QLineEdit()
+        self.search_program.setPlaceholderText("搜索程序名称…")
+        self.search_program.textChanged.connect(self._filter_program_list)
+        lib_layout.addWidget(self.search_program)
+        self.lbl_empty_programs = QLabel("◈\n还没有程序\n点击“添加程序”开始创建")
+        self.lbl_empty_programs.setObjectName("EmptyState")
+        self.lbl_empty_programs.setAlignment(Qt.AlignCenter)
+        self.lbl_empty_programs.setWordWrap(True)
+        lib_layout.addWidget(self.lbl_empty_programs, 1)
+        self.list_macros = QListWidget()
+        self.list_macros.setAlternatingRowColors(True)
+        self.list_macros.itemClicked.connect(self._on_program_item_clicked)
+        self.list_macros.itemDoubleClicked.connect(
+            lambda item: self._open_program_editor(str(item.data(Qt.UserRole) or item.text()))
+        )
+        lib_layout.addWidget(self.list_macros, 1)
+
+        row = QHBoxLayout()
+        self.btn_delete_program = QPushButton("删除")
+        self.btn_delete_program.setObjectName("Danger")
+        self.btn_delete_program.clicked.connect(self._delete_macro)
+        row.addWidget(self.btn_delete_program)
+        self.btn_import_program = QPushButton("导入…")
+        self.btn_import_program.clicked.connect(self._import_macro)
+        row.addWidget(self.btn_import_program)
+        self.btn_export_program = QPushButton("导出…")
+        self.btn_export_program.clicked.connect(self._export_macro)
+        row.addWidget(self.btn_export_program)
+        lib_layout.addLayout(row)
+        layout.addWidget(library)
+
+        self.program_overview = self._build_program_overview_page()
+        layout.addWidget(self.program_overview, 1)
+        return page
+
+    def _build_program_overview_page(self):
+        page = QWidget()
+        page_layout = QVBoxLayout(page)
+        page_layout.setContentsMargins(0, 0, 0, 0)
+        scroll = QScrollArea()
+        scroll.setWidgetResizable(True)
+        scroll.setFrameShape(QFrame.NoFrame)
+        content = QWidget()
+        layout = QVBoxLayout(content)
+        layout.setContentsMargins(18, 18, 18, 18)
+        layout.setSpacing(14)
+
+        hero = QFrame()
+        hero.setObjectName("ProgramHero")
+        hero_layout = QVBoxLayout(hero)
+        hero_layout.setContentsMargins(24, 22, 24, 22)
+        hero_layout.setSpacing(10)
+        eyebrow = QLabel("MX MACRO  /  PROGRAM WORKSPACE")
+        eyebrow.setObjectName("Eyebrow")
+        hero_layout.addWidget(eyebrow)
+        self.lbl_selected_program = QLabel("选择一个程序开始")
+        self.lbl_selected_program.setObjectName("HeroTitle")
+        hero_layout.addWidget(self.lbl_selected_program)
+        self.lbl_selected_mode = QLabel("程序内容、模式与触发器将在此显示")
+        self.lbl_selected_mode.setObjectName("Hint")
+        hero_layout.addWidget(self.lbl_selected_mode)
+        layout.addWidget(hero)
+
+        details = QGroupBox("当前程序")
+        grid = QGridLayout(details)
+        grid.setContentsMargins(18, 18, 18, 18)
+        grid.setHorizontalSpacing(18)
+        grid.setVerticalSpacing(14)
+        self.lbl_selected_trigger = QLabel("—")
+        self.lbl_selected_window = QLabel("所有窗口")
+        self.lbl_selected_window.setWordWrap(True)
+        self.lbl_selected_steps = QLabel("—")
+        self.lbl_selected_duration = QLabel("—")
+        for row, (title, widget) in enumerate((
+            ("触发热键", self.lbl_selected_trigger),
+            ("启用窗口", self.lbl_selected_window),
+            ("动作步骤", self.lbl_selected_steps),
+            ("预计时长", self.lbl_selected_duration),
+        )):
+            label = QLabel(title)
+            label.setObjectName("Hint")
+            grid.addWidget(label, row // 2, (row % 2) * 2)
+            widget.setObjectName("BigValue")
+            grid.addWidget(widget, row // 2, (row % 2) * 2 + 1)
+        layout.addWidget(details)
+
+        trigger_group = QGroupBox("热键与运行范围")
+        self.program_trigger_group = trigger_group
+        trigger_layout = QGridLayout(trigger_group)
+        trigger_layout.setContentsMargins(16, 14, 16, 16)
+        trigger_layout.setHorizontalSpacing(10)
+        trigger_layout.setVerticalSpacing(10)
+
+        trigger_layout.addWidget(QLabel("绑定热键"), 0, 0)
+        self.detail_hotkey = HotkeyBox()
+        self.detail_hotkey.set_value(0, "未绑定")
+        self.detail_hotkey.captured.connect(self._mark_program_detail_dirty)
+        trigger_layout.addWidget(self.detail_hotkey, 0, 1)
+
+        trigger_layout.addWidget(QLabel("触发方式"), 0, 2)
+        self.detail_gesture = QComboBox()
+        for label, gesture in PROGRAM_GESTURE_ITEMS:
+            self.detail_gesture.addItem(label, gesture)
+        self.detail_gesture.currentIndexChanged.connect(self._mark_program_detail_dirty)
+        trigger_layout.addWidget(self.detail_gesture, 0, 3)
+
+        self.detail_enabled = QCheckBox("启用程序")
+        self.detail_enabled.setChecked(True)
+        self.detail_enabled.toggled.connect(self._mark_program_detail_dirty)
+        trigger_layout.addWidget(self.detail_enabled, 1, 0, 1, 2)
+        key_passthrough = QLabel("触发键仍会传递给前台应用")
+        key_passthrough.setObjectName("Hint")
+        trigger_layout.addWidget(key_passthrough, 1, 2, 1, 2)
+
+        trigger_layout.addWidget(QLabel("运行范围"), 2, 0)
+        self.detail_scope = QComboBox()
+        self.detail_scope.addItem("所有窗口", False)
+        self.detail_scope.addItem("指定窗口", True)
+        self.detail_scope.currentIndexChanged.connect(self._on_program_detail_scope_changed)
+        trigger_layout.addWidget(self.detail_scope, 2, 1)
+
+        window_row = QHBoxLayout()
+        self.detail_window_process = QLineEdit()
+        self.detail_window_process.setPlaceholderText("进程名，例如 game.exe")
+        self.detail_window_process.setToolTip("留空时可仅按窗口标题关键字匹配。")
+        self.detail_window_process.textEdited.connect(self._mark_program_detail_dirty)
+        window_row.addWidget(self.detail_window_process, 1)
+        self.detail_window_title = QLineEdit()
+        self.detail_window_title.setPlaceholderText("窗口标题关键字")
+        self.detail_window_title.textEdited.connect(self._mark_program_detail_dirty)
+        window_row.addWidget(self.detail_window_title, 1)
+        self.btn_capture_program_window = QPushButton("拾取窗口")
+        self.btn_capture_program_window.clicked.connect(self._capture_program_window)
+        window_row.addWidget(self.btn_capture_program_window)
+        trigger_layout.addLayout(window_row, 2, 2, 1, 2)
+
+        self.lbl_program_detail_dirty = QLabel("有未保存更改")
+        self.lbl_program_detail_dirty.setObjectName("Unsaved")
+        self.lbl_program_detail_dirty.hide()
+        trigger_layout.addWidget(self.lbl_program_detail_dirty, 3, 0, 1, 2)
+        self.btn_save_program_detail = QPushButton("保存触发设置")
+        self.btn_save_program_detail.setObjectName("Primary")
+        self.btn_save_program_detail.clicked.connect(self._save_program_detail)
+        trigger_layout.addWidget(self.btn_save_program_detail, 3, 3, alignment=Qt.AlignRight)
+        layout.addWidget(trigger_group)
+
+        actions = QHBoxLayout()
+        self.btn_edit_selected_program = QPushButton("编辑程序")
+        self.btn_edit_selected_program.setObjectName("Primary")
+        self.btn_edit_selected_program.clicked.connect(self._edit_selected_program)
+        actions.addWidget(self.btn_edit_selected_program)
+        self.btn_run_selected_program = QPushButton("运行 / 播放")
+        self.btn_run_selected_program.clicked.connect(self._run_selected_program)
+        actions.addWidget(self.btn_run_selected_program)
+        actions.addStretch(1)
+        layout.addLayout(actions)
+        layout.addStretch(1)
+        self.btn_edit_selected_program.setEnabled(False)
+        self.btn_run_selected_program.setEnabled(False)
+        scroll.setWidget(content)
+        page_layout.addWidget(scroll, 1)
+        return page
+
+    def _build_program_editor_dialog(self):
+        self.program_editor_dialog = QDialog(self)
+        self.program_editor_dialog.setWindowTitle("程序编辑器")
+        self.program_editor_dialog.setWindowIcon(self.windowIcon())
+        screen = self.screen() or QApplication.primaryScreen()
+        if screen is not None:
+            available = screen.availableGeometry()
+            dialog_width = min(1180, max(704, available.width() - 32))
+            dialog_height = min(720, max(520, available.height() - 48))
+        else:
+            dialog_width, dialog_height = 1180, 720
+        self.program_editor_dialog.setMinimumSize(
+            min(704, dialog_width), min(520, dialog_height)
+        )
+        self.program_editor_dialog.resize(dialog_width, dialog_height)
+        self.program_editor_dialog.setWindowModality(Qt.ApplicationModal)
+        layout = QVBoxLayout(self.program_editor_dialog)
+        layout.setContentsMargins(10, 10, 10, 10)
+        layout.addWidget(self._build_program_editor_page(), 1)
+        for sequence, callback in (
+            ("F5", self.start_record), ("F6", self.stop_record),
+            ("F7", self.play_macro), ("F8", self.stop_play),
+            ("Ctrl+S", self._save_and_close_program_editor),
+        ):
+            QShortcut(QKeySequence(sequence), self.program_editor_dialog, activated=callback)
+
+    def _build_program_editor_page(self):
+        page = QWidget()
+        outer = QVBoxLayout(page)
+        outer.setContentsMargins(10, 10, 10, 10)
+        outer.setSpacing(8)
+
+        info = QGroupBox("程序与触发热键")
+        grid = QGridLayout(info)
+        grid.setContentsMargins(12, 10, 12, 12)
+        grid.setHorizontalSpacing(8)
+        grid.setVerticalSpacing(6)
+        grid.addWidget(QLabel("名称"), 0, 0)
+        self.edit_macro_name = QLineEdit()
+        self.edit_macro_name.setPlaceholderText("例如：右键连点")
+        self.edit_macro_name.textChanged.connect(self._update_program_summary)
+        grid.addWidget(self.edit_macro_name, 0, 1, 1, 3)
+        grid.addWidget(QLabel("触发热键"), 1, 0)
+        self.hk_program = HotkeyBox()
+        self.hk_program.set_value(0, "未绑定")
+        self.hk_program.captured.connect(self._on_program_hotkey_changed)
+        grid.addWidget(self.hk_program, 1, 1)
+        self.combo_program_gesture = QComboBox()
+        for text, gesture in PROGRAM_GESTURE_ITEMS:
+            self.combo_program_gesture.addItem(text, gesture)
+        self.combo_program_gesture.currentIndexChanged.connect(self._program_binding_field_changed)
+        grid.addWidget(self.combo_program_gesture, 1, 2)
+        key_passthrough = QLabel("原按键照常传递")
+        key_passthrough.setObjectName("Hint")
+        grid.addWidget(key_passthrough, 1, 3)
+        self.chk_program_enabled = QCheckBox("启用触发绑定")
+        self.chk_program_enabled.setChecked(True)
+        self.chk_program_enabled.toggled.connect(self._program_binding_field_changed)
+        grid.addWidget(self.chk_program_enabled, 2, 1, 1, 3)
+        outer.addWidget(info)
+
+        actions = QHBoxLayout()
+        self.lbl_program_summary = QLabel("选择左侧程序，或添加一个新脚本")
+        self.lbl_program_summary.setObjectName("Hint")
+        actions.addWidget(self.lbl_program_summary, 1)
+        self.btn_program_clear_hotkey = QPushButton("清除热键")
+        self.btn_program_clear_hotkey.clicked.connect(self._clear_program_hotkey)
+        actions.addWidget(self.btn_program_clear_hotkey)
+        self.btn_program_play = QPushButton("▶ 运行 / 播放")
+        self.btn_program_play.setObjectName("Primary")
+        self.btn_program_play.clicked.connect(self.play_macro)
+        actions.addWidget(self.btn_program_play)
+        self.btn_program_stop = QPushButton("■ 停止")
+        self.btn_program_stop.clicked.connect(self.stop_play)
+        actions.addWidget(self.btn_program_stop)
+        self.btn_program_save = QPushButton("保存并关闭")
+        self.btn_program_save.setObjectName("Primary")
+        self.btn_program_save.clicked.connect(self._save_and_close_program_editor)
+        actions.addWidget(self.btn_program_save)
+        self.btn_program_close = QPushButton("取消")
+        self.btn_program_close.clicked.connect(self.program_editor_dialog.reject)
+        actions.addWidget(self.btn_program_close)
+        outer.addLayout(actions)
+
+        mode_hint = QLabel("选择一种编辑模式；保存时按当前选中的模式写入程序库。")
+        mode_hint.setObjectName("Hint")
+        outer.addWidget(mode_hint)
+        self.macro_mode_tabs = QTabWidget()
+        self.macro_mode_tabs.addTab(self._build_script_mode_page(), "脚本模式")
+        self.macro_mode_tabs.addTab(self._build_record_mode_page(), "录制模式")
+        self.macro_mode_tabs.addTab(self._build_flow_mode_page(), "脚本流程")
+        self.macro_mode_tabs.currentChanged.connect(self._on_program_mode_changed)
+        outer.addWidget(self.macro_mode_tabs, 1)
+        return page
+
+    def _build_script_mode_page(self):
+        page = QWidget()
+        layout = QVBoxLayout(page)
+        layout.setContentsMargins(8, 8, 8, 8)
+        layout.setSpacing(10)
+
+        splitter = QSplitter(Qt.Horizontal)
+        splitter.setObjectName("ScriptEditorSplitter")
+        splitter.setChildrenCollapsible(False)
+        splitter.setHandleWidth(8)
+
+        editor = QWidget()
+        editor.setMinimumWidth(420)
+        editor_layout = QVBoxLayout(editor)
+        editor_layout.setContentsMargins(0, 0, 0, 0)
+        self.edit_program_script = QPlainTextEdit()
+        self.edit_program_script.setPlaceholderText(
+            "使用 MX Macro 脚本 API 编写动作，例如：down left、up left、sleep 100"
+        )
+        self.edit_program_script.setLineWrapMode(QPlainTextEdit.LineWrapMode.WidgetWidth)
+        self.edit_program_script.setWordWrapMode(
+            QTextOption.WrapMode.WrapAtWordBoundaryOrAnywhere
+        )
+        self.edit_program_script.setStyleSheet(
+            "background:#080F1C; border:1px solid #1E3A5F; border-radius:8px;"
+            "font-family: Consolas, 'Cascadia Mono', monospace; font-size:12px;"
+            "color:#E2E8F0; padding:8px;"
+        )
+        self.edit_program_script.textChanged.connect(self._check_script_syntax)
+        editor_layout.addWidget(self.edit_program_script, 1)
+        row = QHBoxLayout()
+        self.btn_script_run = QPushButton("▶ 运行脚本")
+        self.btn_script_run.setObjectName("Primary")
+        self.btn_script_run.clicked.connect(self._run_script)
+        row.addWidget(self.btn_script_run)
+        self.btn_script_stop = QPushButton("■ 停止脚本")
+        self.btn_script_stop.clicked.connect(self._stop_script)
+        row.addWidget(self.btn_script_stop)
+        self.lbl_syntax = QLabel("语法：—")
+        self.lbl_syntax.setObjectName("Hint")
+        row.addWidget(self.lbl_syntax, 1)
+        editor_layout.addLayout(row)
+        splitter.addWidget(editor)
+
+        help_box = QGroupBox("MX Macro 脚本 API")
+        help_box.setMinimumWidth(240)
+        help_box.setMaximumWidth(360)
+        help_layout = QVBoxLayout(help_box)
+        help_text = QPlainTextEdit()
+        help_text.setReadOnly(True)
+        help_text.setLineWrapMode(QPlainTextEdit.LineWrapMode.WidgetWidth)
+        help_text.setWordWrapMode(QTextOption.WrapMode.WrapAtWordBoundaryOrAnywhere)
+        help_text.setStyleSheet(
+            "background:#0B1220; border:none; font-family:Consolas,monospace;"
+            "font-size:11px; color:#94A3B8;"
+        )
+        help_text.setPlainText(
+            "# 鼠标\n"
+            "move 10 0          # 相对移动\n"
+            "moveTo 800 600     # 绝对移动\n"
+            "click left 2       # 点击 / 连点\n"
+            "down left          # 按下\n"
+            "up left            # 抬起\n"
+            "wheel 1            # 滚轮\n\n"
+            "# 键盘与组合键（A–Z 字母大小写均可）\n"
+            "key a\n"
+            "keydown shift\n"
+            "keyup shift\n"
+            "send ctrl+shift+a\n\n"
+            "# 时间 / 流程\n"
+            "sleep 100          # 毫秒\n"
+            "sleepRand 30 80\n"
+            "repeat 3 { click }\n"
+            "if n > 3 { click }\n"
+            "fn burst(n) { repeat n { click } }\n\n"
+            "# 目标按键\n"
+            "left / right / middle / x1 / x2\n\n"
+            "# 示例：左键点击后按住右键 100ms\n"
+            "down left\nup left\ndown right\nsleep 100\nup right"
+        )
+        help_layout.addWidget(help_text, 1)
+        splitter.addWidget(help_box)
+        splitter.setStretchFactor(0, 3)
+        splitter.setStretchFactor(1, 1)
+        splitter.setSizes([720, 320])
+        layout.addWidget(splitter, 1)
+        return page
+
+    def _build_record_mode_page(self):
+        page = QWidget()
+        layout = QVBoxLayout(page)
+        layout.setContentsMargins(8, 8, 8, 8)
+        layout.setSpacing(8)
+
+        record_box = QGroupBox("录制当前物理输入")
+        record_layout = QVBoxLayout(record_box)
+        record_layout.setContentsMargins(12, 10, 12, 12)
+        record_layout.setSpacing(6)
+        self.rec_hint = QLabel(
+            "按 F5 开始、F6 停止，或使用下面的按钮。录制包含鼠标移动、按键、滚轮和键盘输入。"
+        )
+        self.rec_hint.setWordWrap(True)
+        self.rec_hint.setObjectName("Hint")
+        record_layout.addWidget(self.rec_hint)
+        row = QHBoxLayout()
+        self.btn_rec = QPushButton("⏺ 开始录制 (F5)")
+        self.btn_rec.setObjectName("Primary")
+        self.btn_rec.clicked.connect(self.start_record)
+        row.addWidget(self.btn_rec)
+        self.btn_rec_stop = QPushButton("⏹ 停止 (F6)")
+        self.btn_rec_stop.clicked.connect(self.stop_record)
+        self.btn_rec_stop.setEnabled(False)
+        row.addWidget(self.btn_rec_stop)
+        self.chk_merge = QCheckBox("保存时压缩连续移动")
+        self.chk_merge.setChecked(True)
+        row.addWidget(self.chk_merge)
+        self.lbl_rec_info = QLabel("未开始录制")
+        self.lbl_rec_info.setObjectName("Hint")
+        row.addWidget(self.lbl_rec_info, 1)
+        record_layout.addLayout(row)
+        layout.addWidget(record_box)
+
+        self.record_detail_tabs = QTabWidget()
+        preview = QWidget()
+        preview_layout = QVBoxLayout(preview)
+        preview_layout.setContentsMargins(4, 6, 4, 4)
+        self.table_rec = QTableWidget(0, 4)
+        self.table_rec.setHorizontalHeaderLabels(["#", "时间 (ms)", "类型", "内容"])
+        self.table_rec.verticalHeader().setVisible(False)
+        self.table_rec.setAlternatingRowColors(True)
+        self.table_rec.setEditTriggers(QAbstractItemView.NoEditTriggers)
+        self.table_rec.setSelectionBehavior(QAbstractItemView.SelectRows)
+        header = self.table_rec.horizontalHeader()
+        header.setSectionResizeMode(0, QHeaderView.ResizeToContents)
+        header.setSectionResizeMode(1, QHeaderView.ResizeToContents)
+        header.setSectionResizeMode(2, QHeaderView.ResizeToContents)
+        header.setSectionResizeMode(3, QHeaderView.Stretch)
+        preview_layout.addWidget(self.table_rec, 1)
+        self.record_detail_tabs.addTab(preview, "录制预览")
+        self.record_detail_tabs.addTab(self._build_editor_page(), "高级时间轴")
+        layout.addWidget(self.record_detail_tabs, 1)
+        return page
+
+    def _build_flow_mode_page(self):
+        page = QWidget()
+        layout = QVBoxLayout(page)
+        layout.setContentsMargins(8, 8, 8, 8)
+        layout.setSpacing(8)
+        hint = QLabel(
+            "流程按从上到下执行；延迟可设置毫秒范围并在每轮随机取值，两端相同即固定延迟。"
+            "可编辑动作和参数，并用箭头调整顺序。"
+        )
+        hint.setObjectName("Hint")
+        hint.setWordWrap(True)
+        layout.addWidget(hint)
+
+        row = QHBoxLayout()
+        for text, delta in (("＋ 添加步骤", 0), ("删除步骤", -2), ("↑ 上移", -1), ("↓ 下移", 1)):
+            button = QPushButton(text)
+            if delta == 0:
+                button.clicked.connect(self._add_flow_step)
+            elif delta == -2:
+                button.clicked.connect(self._delete_flow_step)
+            elif delta == -1:
+                button.clicked.connect(lambda _=False: self._move_flow_step(-1))
+            else:
+                button.clicked.connect(lambda _=False: self._move_flow_step(1))
+            row.addWidget(button)
+        row.addStretch(1)
+        layout.addLayout(row)
+
+        self.table_flow = QTableWidget(0, 4)
+        self.table_flow.setObjectName("FlowTable")
+        self.table_flow.setHorizontalHeaderLabels(["#", "操作", "目标 / 参数", "延迟范围 (ms)"])
+        self.table_flow.verticalHeader().setVisible(False)
+        self.table_flow.verticalHeader().setDefaultSectionSize(44)
+        self.table_flow.verticalHeader().setMinimumSectionSize(40)
+        self.table_flow.setAlternatingRowColors(True)
+        self.table_flow.setSelectionBehavior(QAbstractItemView.SelectRows)
+        header = self.table_flow.horizontalHeader()
+        header.setStretchLastSection(False)
+        for column in range(4):
+            header.setSectionResizeMode(column, QHeaderView.Interactive)
+        layout.addWidget(self.table_flow, 1)
+        self.flow_summary = QLabel("示例流程包含左键按下/抬起、右键按下、延迟 100ms、右键抬起。")
+        self.flow_summary.setObjectName("Hint")
+        layout.addWidget(self.flow_summary)
+        self._resize_flow_columns()
+        return page
+
+    def _build_about_page(self):
+        page = QWidget()
+        page_layout = QVBoxLayout(page)
+        page_layout.setContentsMargins(0, 0, 0, 0)
+        scroll = QScrollArea()
+        scroll.setWidgetResizable(True)
+        scroll.setFrameShape(QFrame.NoFrame)
+        content = QWidget()
+        layout = QVBoxLayout(content)
+        layout.setContentsMargins(28, 24, 28, 28)
+        layout.setSpacing(16)
+
+        hero = QFrame()
+        hero.setObjectName("AboutHero")
+        hero_layout = QHBoxLayout(hero)
+        hero_layout.setContentsMargins(22, 18, 22, 18)
+        hero_layout.setSpacing(16)
+        mark = QLabel("MX")
+        mark.setObjectName("BrandMark")
+        mark.setAlignment(Qt.AlignCenter)
+        mark.setFixedSize(58, 58)
+        hero_layout.addWidget(mark)
+        brand = QVBoxLayout()
+        title = QLabel("MX Macro")
+        title.setObjectName("AboutTitle")
+        brand.addWidget(title)
+        subtitle = QLabel("可视化鼠标宏创建与管理工具")
+        subtitle.setObjectName("AboutSubtitle")
+        brand.addWidget(subtitle)
+        hero_layout.addLayout(brand, 1)
+        self.lbl_about_version = QLabel(f"v{self.engine.version}")
+        self.lbl_about_version.setObjectName("Badge")
+        self.lbl_about_version.setAlignment(Qt.AlignCenter)
+        hero_layout.addWidget(self.lbl_about_version, 0, Qt.AlignTop)
+        layout.addWidget(hero)
+
+        features = QGridLayout()
+        features.setHorizontalSpacing(12)
+        features.setVerticalSpacing(12)
+        feature_items = [
+            ("⌖  实时监控", "按键按下时同步高亮鼠标图示，直观查看物理输入状态。"),
+            ("▤  脚本管理", "以卡片列表管理程序，查看热键、启用状态与适用窗口。"),
+            ("◉  三种创建模式", "使用内置 API 编写、录制操作，或通过表格编排流程。"),
+            ("⚙  运行设置", "集中配置 X/Y 轴速度、输入驱动、性能参数与日志。"),
+        ]
+        for index, (heading, description) in enumerate(feature_items):
+            card = QFrame()
+            card.setObjectName("FeatureCard")
+            card_layout = QVBoxLayout(card)
+            card_layout.setContentsMargins(16, 14, 16, 14)
+            card_layout.setSpacing(8)
+            card_title = QLabel(heading)
+            card_title.setObjectName("FeatureTitle")
+            card_layout.addWidget(card_title)
+            card_text = QLabel(description)
+            card_text.setObjectName("Hint")
+            card_text.setWordWrap(True)
+            card_layout.addWidget(card_text)
+            features.addWidget(card, index // 2, index % 2)
+        layout.addLayout(features)
+
+        project = QGroupBox("关于本项目")
+        project_layout = QVBoxLayout(project)
+        project_layout.setContentsMargins(18, 16, 18, 18)
+        project_layout.setSpacing(10)
+        description = QLabel(
+            "本项目是一款鼠标宏工具，旨在为用户提供直观、灵活的鼠标宏创建与管理能力。"
+            "软件首页提供鼠标按键实时监控，可实时高亮当前按下的鼠标按键；宏编程页面以"
+            "“气泡 + 脚本名称”的形式管理所有脚本，支持脚本导入、导出和添加，并可查看"
+            "和配置脚本名称、绑定热键、触发形式、开关状态及运行窗口或全局范围。\n\n"
+            "添加脚本支持三种模式：脚本模式基于本软件自研 API 进行脚本调用与开发；录制"
+            "模式可录制用户操作生成脚本；脚本流程模式通过表格从上往下添加操作步骤，以"
+            "流程化方式编排脚本。设置页可配置 X/Y 轴移动速度、驱动、性能和日志等参数。\n\n"
+            "本项目主要用于帮助用户通过可视化方式创建和管理鼠标宏，实现重复操作的自动化"
+            "与效率提升。"
+        )
+        description.setObjectName("AboutBody")
+        description.setWordWrap(True)
+        project_layout.addWidget(description)
+        layout.addWidget(project)
+
+        footer = QLabel("本地化运行 · 面向重复性鼠标与键盘操作的自动化")
+        footer.setObjectName("Hint")
+        layout.addWidget(footer)
+        scroll.setWidget(content)
+        page_layout.addWidget(scroll, 1)
+        return page
+
+    def _toggle_mouse_monitor(self):
+        self.mouse_monitor_enabled = not self.mouse_monitor_enabled
+        if self.mouse_monitor_enabled:
+            self.btn_monitor_toggle.setText("暂停监控")
+            self.lbl_monitor_status.setText("监控中")
+            self.lbl_monitor_status.setObjectName("MonitorState")
+            self.monitor_dot.set_color(OK)
+            self.home_mouse_status.setText("等待物理鼠标输入")
+        else:
+            self.btn_monitor_toggle.setText("恢复监控")
+            self.lbl_monitor_status.setText("监控已暂停")
+            self.lbl_monitor_status.setObjectName("MonitorStatePaused")
+            self.monitor_dot.set_color(WARN)
+            for mask in self.mouse_diagram.pressed_buttons():
+                self.mouse_diagram.set_button_state(mask, False)
+            self.home_mouse_status.setText("监控已暂停")
+        self.lbl_monitor_status.style().unpolish(self.lbl_monitor_status)
+        self.lbl_monitor_status.style().polish(self.lbl_monitor_status)
+
+    def _on_mouse_state_changed(self, key: str, pressed: bool):
+        if not hasattr(self, "mouse_diagram") or not self.mouse_monitor_enabled:
+            return
+        try:
+            key_value = int(key)
+        except (TypeError, ValueError):
+            return
+        if key_value >= 0:
+            return
+        mask = -key_value
+        self.mouse_diagram.set_button_state(mask, pressed)
+        active = self.mouse_diagram.pressed_buttons()
+        if active:
+            names = [BTN_NAMES.get(button, f"0x{button:X}") for button in sorted(active)]
+            self.home_mouse_status.setText("按下：" + " · ".join(names))
+        else:
+            self.home_mouse_status.setText("等待物理鼠标输入")
+
+    def _apply_theme(self):
+        app = QApplication.instance()
+        if app is not None:
+            app.setStyleSheet(qss_for(self.theme_mode))
+        self.title_bar.set_theme(self.theme_mode)
+        if self.log_view is not None:
+            self.log_view.set_theme(self.theme_mode)
+        if hasattr(self, "mouse_diagram"):
+            self.mouse_diagram.set_theme(self.theme_mode)
+
+    def _toggle_theme(self):
+        self.theme_mode = "dark" if self.theme_mode == "light" else "light"
+        self.app_settings["theme"] = self.theme_mode
+        self._apply_theme()
+        try:
+            self._persist_app_settings()
+        except Exception as error:
+            self.log(f"保存主题设置失败：{error}", 0)
 
     def _toggle_max(self):
         self.showNormal() if self.isMaximized() else self.showMaximized()
@@ -174,10 +1032,10 @@ class MainWindow(QMainWindow):
         self.lbl_engine.setObjectName("BigValue")
         lay.addWidget(self.lbl_engine)
         self.lbl_channel = QLabel("通道：—")
-        self.lbl_channel.setStyleSheet(f"color:{TEXT_DIM};")
+        self.lbl_channel.setObjectName("Hint")
         lay.addWidget(self.lbl_channel)
         self.lbl_hook = QLabel("钩子：—")
-        self.lbl_hook.setStyleSheet(f"color:{TEXT_DIM};")
+        self.lbl_hook.setObjectName("Hint")
         lay.addWidget(self.lbl_hook)
 
         row = QHBoxLayout()
@@ -193,7 +1051,7 @@ class MainWindow(QMainWindow):
 
     # ---------------------------------------------------------------- 通道
     def _build_channel_group(self):
-        g = QGroupBox("🖱 输入通道")
+        g = QGroupBox("🖱 使用的驱动")
         lay = QVBoxLayout(g)
         lay.setContentsMargins(12, 10, 12, 12)
         lay.setSpacing(6)
@@ -201,28 +1059,53 @@ class MainWindow(QMainWindow):
         for text, val in CHANNEL_ITEMS:
             self.combo_channel.addItem(text, val)
         self.combo_channel.currentIndexChanged.connect(self._on_channel_changed)
+        self.combo_channel.setToolTip("选择用于宏回放的输入驱动。自动模式会在硬件不可用时回退到系统输入。")
         lay.addWidget(self.combo_channel)
 
-        hint = QLabel("自动模式：硬件通道可用则用硬件，否则回退系统 API")
+        port_row = QHBoxLayout()
+        port_row.addWidget(QLabel("易键鼠端口"))
+        self.spin_yjs_port = QSpinBox()
+        self.spin_yjs_port.setRange(1, 126)
+        try:
+            saved_port = int(self.app_settings.get("yjs_port", 1) or 1)
+        except (TypeError, ValueError):
+            saved_port = 1
+        self.spin_yjs_port.setValue(_bounded_int(saved_port, 1, 1, 126))
+        self.spin_yjs_port.valueChanged.connect(self._apply_engine_settings)
+        port_row.addWidget(self.spin_yjs_port)
+        port_row.addStretch(1)
+        lay.addLayout(port_row)
+
+        hint = QLabel("自动模式：硬件可用时优先使用；否则回退系统输入。")
         hint.setObjectName("Hint")
         hint.setWordWrap(True)
         lay.addWidget(hint)
 
+        self.lbl_ch_state = QLabel("驱动状态：—")
+        self.lbl_ch_state.setObjectName("Hint")
+        lay.addWidget(self.lbl_ch_state)
+
         row = QHBoxLayout()
-        self.lbl_ch_state = QLabel("—")
-        self.lbl_ch_state.setStyleSheet(f"color:{TEXT_DIM}; font-size:11px;")
-        row.addWidget(self.lbl_ch_state, 1)
+        row.addStretch(1)
         self.btn_calib = QPushButton("校准")
-        self.btn_calib.setFixedWidth(56)
+        self.btn_calib.setFixedWidth(64)
         self.btn_calib.setToolTip("测出硬件通道的位移换算系数，让宏移动距离更准")
         self.btn_calib.clicked.connect(self._calibrate)
         row.addWidget(self.btn_calib)
+        self.btn_test_move = QPushButton("模拟移动")
+        self.btn_test_move.setFixedWidth(82)
+        self.btn_test_move.setToolTip(
+            "使用当前选择的通道短暂移动鼠标并尝试恢复原位；"
+            "硬件驱动不可用时不会用系统 API 冒充成功。"
+        )
+        self.btn_test_move.clicked.connect(self._simulate_driver_move)
+        row.addWidget(self.btn_test_move)
         lay.addLayout(row)
         return g
 
     # ---------------------------------------------------------------- 宏播放
     def _build_macro_play_group(self):
-        g = QGroupBox("▶ 宏 playback")
+        g = QGroupBox("▶ 宏播放控制")
         lay = QVBoxLayout(g)
         lay.setContentsMargins(12, 10, 12, 12)
         lay.setSpacing(6)
@@ -233,7 +1116,7 @@ class MainWindow(QMainWindow):
 
         row = QHBoxLayout()
         lbl = QLabel("速度")
-        lbl.setStyleSheet(f"color:{TEXT_DIM};")
+        lbl.setObjectName("Hint")
         row.addWidget(lbl)
         self.spin_speed = QDoubleSpinBox()
         self.spin_speed.setRange(0.1, 20.0)
@@ -245,7 +1128,7 @@ class MainWindow(QMainWindow):
 
         row2 = QHBoxLayout()
         lbl2 = QLabel("循环")
-        lbl2.setStyleSheet(f"color:{TEXT_DIM};")
+        lbl2.setObjectName("Hint")
         row2.addWidget(lbl2)
         self.spin_loops = QSpinBox()
         self.spin_loops.setRange(0, 99999)
@@ -287,126 +1170,16 @@ class MainWindow(QMainWindow):
             row.addWidget(b)
         lay.addLayout(row)
 
-        hint = QLabel("按前台窗口自动切换见「设置」页")
+        self.btn_window_rules = QPushButton("窗口自动切档规则…")
+        self.btn_window_rules.clicked.connect(self._open_window_rules_dialog)
+        lay.addWidget(self.btn_window_rules)
+
+        hint = QLabel("按前台应用切换到指定配置档案")
         hint.setObjectName("Hint")
         lay.addWidget(hint)
         return g
 
     # ---------------------------------------------------------------- 录制页
-    def _build_record_page(self):
-        page = QWidget()
-        lay = QHBoxLayout(page)
-        lay.setContentsMargins(10, 10, 10, 10)
-        lay.setSpacing(10)
-
-        left = QWidget()
-        ll = QVBoxLayout(left)
-        ll.setContentsMargins(0, 0, 0, 0)
-        ll.setSpacing(8)
-
-        rec = QGroupBox("⏺ 鼠标宏录制")
-        rl = QVBoxLayout(rec)
-        rl.setContentsMargins(12, 10, 12, 12)
-        rl.setSpacing(8)
-
-        self.rec_hint = QLabel(
-            "F5 开始 / F6 停止。录制监听的是系统级输入（鼠标移动、按键、滚轮），"
-            "建议先清空再录。"
-        )
-        self.rec_hint.setWordWrap(True)
-        self.rec_hint.setObjectName("Hint")
-        rl.addWidget(self.rec_hint)
-
-        rrow = QHBoxLayout()
-        self.btn_rec = QPushButton("⏺ 开始录制 (F5)")
-        self.btn_rec.setObjectName("Primary")
-        self.btn_rec.clicked.connect(self.start_record)
-        rrow.addWidget(self.btn_rec)
-        self.btn_rec_stop = QPushButton("⏹ 停止 (F6)")
-        self.btn_rec_stop.clicked.connect(self.stop_record)
-        self.btn_rec_stop.setEnabled(False)
-        rrow.addWidget(self.btn_rec_stop)
-        rl.addLayout(rrow)
-
-        self.lbl_rec_info = QLabel("未开始录制")
-        self.lbl_rec_info.setStyleSheet(f"color:{TEXT_DIM}; font-size:11px;")
-        rl.addWidget(self.lbl_rec_info)
-
-        self.chk_trim = QCheckBox("自动裁剪超长空闲间隔（>2s 压到 2s）")
-        self.chk_trim.setChecked(True)
-        rl.addWidget(self.chk_trim)
-
-        nrow = QHBoxLayout()
-        nrow.addWidget(QLabel("保存为"))
-        self.edit_macro_name = QLineEdit()
-        self.edit_macro_name.setPlaceholderText("宏名称，例如 spray_ak")
-        nrow.addWidget(self.edit_macro_name, 1)
-        self.btn_save_macro = QPushButton("💾 保存到宏库")
-        self.btn_save_macro.clicked.connect(self.save_macro)
-        nrow.addWidget(self.btn_save_macro)
-        rl.addLayout(nrow)
-        ll.addWidget(rec)
-
-        # 宏库
-        lib = QGroupBox("🗂 宏库")
-        libl = QVBoxLayout(lib)
-        libl.setContentsMargins(12, 10, 12, 12)
-        libl.setSpacing(6)
-        self.list_macros = QListWidget()
-        self.list_macros.setAlternatingRowColors(True)
-        self.list_macros.itemDoubleClicked.connect(lambda it: self.load_macro(it.text()))
-        libl.addWidget(self.list_macros, 1)
-
-        brow = QHBoxLayout()
-        b_load = QPushButton("载入并播放")
-        b_load.clicked.connect(lambda: self.load_macro(self.list_macros.currentItem().text()
-                                                       if self.list_macros.currentItem() else ""))
-        brow.addWidget(b_load)
-        b_del = QPushButton("删除")
-        b_del.setObjectName("Danger")
-        b_del.clicked.connect(self._delete_macro)
-        brow.addWidget(b_del)
-        b_imp = QPushButton("导入…")
-        b_imp.clicked.connect(self._import_macro)
-        brow.addWidget(b_imp)
-        b_exp = QPushButton("导出…")
-        b_exp.clicked.connect(self._export_macro)
-        brow.addWidget(b_exp)
-        libl.addLayout(brow)
-        ll.addWidget(lib, 1)
-
-        lay.addWidget(left, 1, Qt.AlignTop)
-
-        # 右侧：录制到的原始事件预览
-        prev = QGroupBox("👁 录制预览（原始事件）")
-        pl = QVBoxLayout(prev)
-        pl.setContentsMargins(12, 10, 12, 12)
-        self.table_rec = QTableWidget(0, 4)
-        self.table_rec.setHorizontalHeaderLabels(["#", "时间 (ms)", "类型", "内容"])
-        self.table_rec.verticalHeader().setVisible(False)
-        self.table_rec.setAlternatingRowColors(True)
-        self.table_rec.setEditTriggers(QAbstractItemView.NoEditTriggers)
-        self.table_rec.setSelectionBehavior(QAbstractItemView.SelectRows)
-        hh = self.table_rec.horizontalHeader()
-        hh.setSectionResizeMode(0, QHeaderView.ResizeToContents)
-        hh.setSectionResizeMode(1, QHeaderView.ResizeToContents)
-        hh.setSectionResizeMode(2, QHeaderView.ResizeToContents)
-        hh.setSectionResizeMode(3, QHeaderView.Stretch)
-        pl.addWidget(self.table_rec, 1)
-
-        srow = QHBoxLayout()
-        self.chk_merge = QCheckBox("压缩：合并连续移动 + 去抖动")
-        self.chk_merge.setChecked(True)
-        srow.addWidget(self.chk_merge)
-        srow.addStretch(1)
-        b_edit = QPushButton("在编辑器中打开 →")
-        b_edit.clicked.connect(lambda: self.tabs.setCurrentIndex(1))
-        srow.addWidget(b_edit)
-        pl.addLayout(srow)
-        lay.addWidget(prev, 2)
-        return page
-
-    # ---------------------------------------------------------------- 编辑器页
     def _build_editor_page(self):
         page = QWidget()
         lay = QVBoxLayout(page)
@@ -471,367 +1244,351 @@ class MainWindow(QMainWindow):
         return page
 
     # ---------------------------------------------------------------- 绑定页
-    def _build_binding_page(self):
+    def _build_settings_page(self):
         page = QWidget()
-        lay = QHBoxLayout(page)
-        lay.setContentsMargins(10, 10, 10, 10)
-        lay.setSpacing(10)
+        outer = QVBoxLayout(page)
+        outer.setContentsMargins(0, 0, 0, 0)
 
-        # 左：列表
-        left = QWidget()
-        ll = QVBoxLayout(left)
-        ll.setContentsMargins(0, 0, 0, 0)
-        self.table_bind = QTableWidget(0, 4)
-        self.table_bind.setHorizontalHeaderLabels(["按键", "手势", "动作", "参数"])
-        self.table_bind.verticalHeader().setVisible(False)
-        self.table_bind.setAlternatingRowColors(True)
-        self.table_bind.setSelectionBehavior(QAbstractItemView.SelectRows)
-        self.table_bind.horizontalHeader().setSectionResizeMode(0, QHeaderView.ResizeToContents)
-        self.table_bind.horizontalHeader().setSectionResizeMode(1, QHeaderView.ResizeToContents)
-        self.table_bind.horizontalHeader().setSectionResizeMode(2, QHeaderView.ResizeToContents)
-        self.table_bind.horizontalHeader().setSectionResizeMode(3, QHeaderView.Stretch)
-        self.table_bind.itemSelectionChanged.connect(self._on_binding_selected)
-        ll.addWidget(self.table_bind, 1)
+        scroll = QScrollArea()
+        scroll.setWidgetResizable(True)
+        scroll.setFrameShape(QFrame.NoFrame)
+        content = QWidget()
+        layout = QVBoxLayout(content)
+        layout.setContentsMargins(18, 16, 18, 20)
+        layout.setSpacing(14)
 
-        brow = QHBoxLayout()
-        b_add = QPushButton("＋ 新增绑定")
-        b_add.clicked.connect(self._new_binding)
-        brow.addWidget(b_add)
-        b_del = QPushButton("－ 删除")
-        b_del.setObjectName("Danger")
-        b_del.clicked.connect(self._del_binding)
-        brow.addWidget(b_del)
-        b_tog = QPushButton("启用/禁用")
-        b_tog.clicked.connect(self._toggle_binding)
-        brow.addWidget(b_tog)
-        brow.addStretch(1)
-        ll.addLayout(brow)
-        lay.addWidget(left, 3)
+        heading = QLabel("运行参数")
+        heading.setObjectName("SettingsHeading")
+        layout.addWidget(heading)
+        intro = QLabel("调整后会即时应用；档案参数随当前配置自动保存。")
+        intro.setObjectName("Hint")
+        intro.setWordWrap(True)
+        layout.addWidget(intro)
 
-        # 右：编辑面板
-        right = QGroupBox("绑定详情")
-        right.setFixedWidth(330)
-        rl = QVBoxLayout(right)
-        rl.setContentsMargins(12, 10, 12, 12)
-        rl.setSpacing(8)
+        top = QGridLayout()
+        top.setHorizontalSpacing(14)
+        top.setVerticalSpacing(12)
+        top.setColumnStretch(0, 1)
+        top.setColumnStretch(1, 1)
+        top.addWidget(self._build_channel_group(), 0, 0)
 
-        rl.addWidget(QLabel("触发按键"))
-        self.hk_box = HotkeyBox()
-        rl.addWidget(self.hk_box)
+        speed = QGroupBox("🎯 X / Y 轴移动速度")
+        speed_layout = QVBoxLayout(speed)
+        speed_layout.setContentsMargins(16, 14, 16, 14)
+        speed_layout.setSpacing(18)
+        self.sld_mult_x = LabeledSlider(
+            "X 轴速度", 0.1, 5.0, self.profile.speed_mult_x, 10.0, " ×", 2
+        )
+        self.sld_mult_x.valueChanged.connect(self._apply_engine_settings)
+        speed_layout.addWidget(self.sld_mult_x)
+        self.sld_mult_y = LabeledSlider(
+            "Y 轴速度", 0.1, 5.0, self.profile.speed_mult_y, 10.0, " ×", 2
+        )
+        self.sld_mult_y.valueChanged.connect(self._apply_engine_settings)
+        speed_layout.addWidget(self.sld_mult_y)
+        speed_note = QLabel("数值越大，宏回放中的鼠标移动越快。")
+        speed_note.setObjectName("Hint")
+        speed_note.setWordWrap(True)
+        speed_layout.addWidget(speed_note)
+        top.addWidget(speed, 0, 1)
+        layout.addLayout(top)
 
-        rl.addWidget(QLabel("触发手势"))
-        self.combo_gesture = QComboBox()
-        for text, g in GESTURE_ITEMS:
-            self.combo_gesture.addItem(text, g)
-        self.combo_gesture.currentIndexChanged.connect(self._binding_field_changed)
-        rl.addWidget(self.combo_gesture)
-
-        rl.addWidget(QLabel("执行动作"))
-        self.combo_action = QComboBox()
-        for text, a in ACTION_ITEMS:
-            self.combo_action.addItem(text, a)
-        self.combo_action.currentIndexChanged.connect(self._binding_field_changed)
-        rl.addWidget(self.combo_action)
-
-        rl.addWidget(QLabel("目标宏"))
-        self.combo_bind_macro = QComboBox()
-        self.combo_bind_macro.currentTextChanged.connect(self._binding_field_changed)
-        rl.addWidget(self.combo_bind_macro)
-
-        rl.addWidget(QLabel("参数（组合键 / 脚本函数 / 档案名）"))
-        self.edit_bind_param = QLineEdit()
-        self.edit_bind_param.setPlaceholderText("例如 ctrl+shift+a")
-        self.edit_bind_param.editingFinished.connect(self._binding_field_changed)
-        rl.addWidget(self.edit_bind_param)
-
-        self.sld_bind_hold = LabeledSlider("长按阈值", 50, 1500, 350, 1.0, " ms", 0)
-        self.sld_bind_hold.valueChanged.connect(self._binding_field_changed)
-        rl.addWidget(self.sld_bind_hold)
-        self.sld_bind_turbo = LabeledSlider("连发间隔", 10, 500, 40, 1.0, " ms", 0)
-        self.sld_bind_turbo.valueChanged.connect(self._binding_field_changed)
-        rl.addWidget(self.sld_bind_turbo)
-
-        self.chk_bind_swallow = QCheckBox("屏蔽原按键（不漏进游戏）")
-        self.chk_bind_swallow.setChecked(True)
-        self.chk_bind_swallow.stateChanged.connect(self._binding_field_changed)
-        rl.addWidget(self.chk_bind_swallow)
-
-        self.chk_bind_enabled = QCheckBox("启用该绑定")
-        self.chk_bind_enabled.setChecked(True)
-        self.chk_bind_enabled.stateChanged.connect(self._binding_field_changed)
-        rl.addWidget(self.chk_bind_enabled)
-
-        b_apply = QPushButton("应用并保存")
-        b_apply.setObjectName("Primary")
-        b_apply.clicked.connect(self._apply_binding)
-        rl.addWidget(b_apply)
-        rl.addStretch(1)
-        lay.addWidget(right)
-
-        self._editing_binding = -1
-        self._loading_binding = False
+        layout.addWidget(self._build_performance_group())
+        layout.addWidget(self._build_log_group())
+        layout.addStretch(1)
+        scroll.setWidget(content)
+        outer.addWidget(scroll, 1)
         return page
 
-    # ---------------------------------------------------------------- 脚本页
-    def _build_script_page(self):
-        page = QWidget()
-        lay = QHBoxLayout(page)
-        lay.setContentsMargins(10, 10, 10, 10)
-        lay.setSpacing(10)
+    def _build_performance_group(self):
+        group = QGroupBox("⚡ 性能")
+        outer = QVBoxLayout(group)
+        outer.setContentsMargins(14, 12, 14, 14)
+        outer.setSpacing(12)
 
-        left = QWidget()
-        ll = QVBoxLayout(left)
-        ll.setContentsMargins(0, 0, 0, 0)
-        ll.setSpacing(6)
-        prow = QHBoxLayout()
-        self.combo_script = QComboBox()
-        self.combo_script.currentTextChanged.connect(self._load_script)
-        prow.addWidget(self.combo_script, 1)
-        b_new = QPushButton("新建")
-        b_new.clicked.connect(self._new_script)
-        prow.addWidget(b_new)
-        b_save = QPushButton("保存")
-        b_save.clicked.connect(self._save_script)
-        prow.addWidget(b_save)
-        ll.addLayout(prow)
+        tuning = QGroupBox("响应与延迟")
+        grid = QGridLayout(tuning)
+        grid.setContentsMargins(14, 12, 14, 14)
+        grid.setHorizontalSpacing(14)
+        grid.setVerticalSpacing(10)
 
-        self.edit_script = QPlainTextEdit()
-        self.edit_script.setStyleSheet(
-            "background:#080F1C; border:1px solid #1E3A5F; border-radius:8px;"
-            "font-family: Consolas, 'Cascadia Mono', monospace; font-size:12px;"
-            "color:#E2E8F0; padding:8px;"
-        )
-        self.edit_script.textChanged.connect(self._check_script_syntax)
-        ll.addWidget(self.edit_script, 1)
+        poll_label = QLabel("触发轮询间隔")
+        poll_label.setObjectName("Hint")
+        grid.addWidget(poll_label, 0, 0)
+        self.spin_poll = QSpinBox()
+        self.spin_poll.setRange(1, 50)
+        self.spin_poll.setValue(min(50, max(1, int(self.profile.poll_ms or 4))))
+        self.spin_poll.setSuffix(" ms")
+        self.spin_poll.setToolTip("数值越小响应越快，但会增加轮询频率。")
+        self.spin_poll.valueChanged.connect(self._apply_engine_settings)
+        grid.addWidget(self.spin_poll, 0, 1)
 
-        srow = QHBoxLayout()
-        self.btn_script_run = QPushButton("▶ 运行")
-        self.btn_script_run.setObjectName("Primary")
-        self.btn_script_run.clicked.connect(self._run_script)
-        srow.addWidget(self.btn_script_run)
-        self.btn_script_stop = QPushButton("■ 停止")
-        self.btn_script_stop.clicked.connect(self._stop_script)
-        srow.addWidget(self.btn_script_stop)
-        self.lbl_syntax = QLabel("语法：—")
-        self.lbl_syntax.setStyleSheet(f"color:{TEXT_DIM};")
-        srow.addWidget(self.lbl_syntax, 1)
-        ll.addLayout(srow)
-        lay.addWidget(left, 2)
+        self.chk_block_self = QCheckBox("过滤引擎自身注入的事件")
+        self.chk_block_self.setChecked(_setting_bool(self.app_settings, "block_injected", True))
+        self.chk_block_self.setToolTip("避免宏回放产生的输入再次触发宏。")
+        self.chk_block_self.stateChanged.connect(self._apply_engine_settings)
+        grid.addWidget(self.chk_block_self, 0, 2)
 
-        help_box = QGroupBox("语法速查")
-        help_box.setFixedWidth(330)
-        hl = QVBoxLayout(help_box)
-        txt = QPlainTextEdit()
-        txt.setReadOnly(True)
-        txt.setStyleSheet("background:#0B1220; border:none; font-family:Consolas,monospace;"
-                          "font-size:11px; color:#94A3B8;")
-        txt.setPlainText(
-            "# 变量\n"
-            "let n = 5\n"
-            "n = n + 1\n\n"
-            "# 流程\n"
-            "if n > 3 { click }\n"
-            "while n < 10 { n = n + 1 }\n"
-            "repeat 5 { click right }\n\n"
-            "# 鼠标\n"
-            "move 10 0          # 相对\n"
-            "moveTo 800 600     # 绝对\n"
-            "click / click right 3\n"
-            "down left / up left\n"
-            "wheel 1\n\n"
-            "# 键盘\n"
-            "key a\n"
-            "keydown shift / keyup shift\n"
-            "send ctrl+shift+a\n\n"
-            "# 时间\n"
-            "sleep 100\n"
-            "sleepRand 30 80\n\n"
-            "# 其它\n"
-            "rapid 30 / rapidstop\n"
-            "release\n"
-            "log \"done\"\n"
-            "fn burst(count) {\n"
-            "  repeat count { click }\n"
-            "}\n"
-            "call burst(3)\n"
-        )
-        hl.addWidget(txt)
-        lay.addWidget(help_box)
-        self._script_runner: ScriptRunner | None = None
-        return page
+        self.chk_prio = QCheckBox("提高定时线程优先级")
+        self.chk_prio.setChecked(_setting_bool(self.app_settings, "timer_priority", True))
+        self.chk_prio.setToolTip("可能降低调度延迟；若系统不稳定，可关闭。")
+        self.chk_prio.stateChanged.connect(self._apply_engine_settings)
+        grid.addWidget(self.chk_prio, 0, 3)
 
-    # ---------------------------------------------------------------- 性能页
-    def _build_perf_page(self):
-        page = QWidget()
-        lay = QVBoxLayout(page)
-        lay.setContentsMargins(10, 10, 10, 10)
-        lay.setSpacing(10)
+        min_label = QLabel("随机延时下限")
+        min_label.setObjectName("Hint")
+        grid.addWidget(min_label, 1, 0)
+        self.spin_rd_min = QSpinBox()
+        self.spin_rd_min.setRange(0, 5000)
+        self.spin_rd_min.setValue(min(5000, max(0, int(self.profile.random_delay_min_us or 0))))
+        self.spin_rd_min.setSuffix(" µs")
+        self.spin_rd_min.valueChanged.connect(self._on_random_delay_min_changed)
+        grid.addWidget(self.spin_rd_min, 1, 1)
 
-        top = QHBoxLayout()
-        for title, obj in [("注入耗时均值", "inject_avg"), ("注入耗时峰值", "inject_max"),
-                           ("定时抖动均值", "jitter_avg"), ("定时抖动峰值", "jitter_max")]:
+        max_label = QLabel("随机延时上限")
+        max_label.setObjectName("Hint")
+        grid.addWidget(max_label, 1, 2)
+        self.spin_rd_max = QSpinBox()
+        self.spin_rd_max.setRange(self.spin_rd_min.value(), 5000)
+        max_delay = min(5000, max(self.spin_rd_min.value(), int(self.profile.random_delay_max_us or 0)))
+        self.spin_rd_max.setValue(max_delay)
+        self.spin_rd_max.setSuffix(" µs")
+        self.spin_rd_max.valueChanged.connect(self._apply_engine_settings)
+        grid.addWidget(self.spin_rd_max, 1, 3)
+        outer.addWidget(tuning)
+
+        metrics = QGroupBox("实时性能指标")
+        metrics_layout = QVBoxLayout(metrics)
+        metrics_layout.setContentsMargins(14, 12, 14, 14)
+        cards = QGridLayout()
+        cards.setHorizontalSpacing(10)
+        cards.setVerticalSpacing(8)
+        metric_items = [
+            ("注入耗时均值", "inject_avg"),
+            ("注入耗时峰值", "inject_max"),
+            ("定时抖动均值", "jitter_avg"),
+            ("定时抖动峰值", "jitter_max"),
+        ]
+        for index, (title, obj) in enumerate(metric_items):
             card = QGroupBox(title)
-            cl = QVBoxLayout(card)
-            cl.setContentsMargins(12, 8, 12, 10)
-            v = QLabel("—")
-            v.setStyleSheet(f"color:{ACCENT}; font-size:20px; font-weight:800;")
-            v.setAlignment(Qt.AlignCenter)
-            cl.addWidget(v)
-            setattr(self, f"perf_{obj}", v)
-            top.addWidget(card)
-        lay.addLayout(top)
+            card_layout = QVBoxLayout(card)
+            card_layout.setContentsMargins(10, 10, 10, 10)
+            value = QLabel("—")
+            value.setObjectName("MetricValue")
+            value.setAlignment(Qt.AlignCenter)
+            value.setMinimumHeight(32)
+            card_layout.addWidget(value)
+            setattr(self, f"perf_{obj}", value)
+            cards.addWidget(card, index // 2, index % 2)
+        metrics_layout.addLayout(cards)
 
-        g = QGroupBox("实时计数器")
-        gl = QGridLayout(g)
-        gl.setContentsMargins(12, 10, 12, 12)
+        counters = QGroupBox("运行计数")
+        counter_grid = QGridLayout(counters)
+        counter_grid.setContentsMargins(12, 10, 12, 12)
+        counter_grid.setHorizontalSpacing(14)
+        counter_grid.setVerticalSpacing(8)
         self.perf_labels = {}
-        items = [
+        counter_items = [
             ("events_in", "钩子捕获事件"), ("events_dropped", "队列丢弃"),
             ("queue_used", "队列占用"), ("macro_played", "播放步数"),
             ("inject_count", "注入次数"), ("hook_ok", "钩子状态"),
         ]
-        for i, (key, label) in enumerate(items):
-            gl.addWidget(QLabel(label), i // 3, (i % 3) * 2)
-            v = QLabel("—")
-            v.setObjectName("BigValue")
-            gl.addWidget(v, i // 3, (i % 3) * 2 + 1)
-            self.perf_labels[key] = v
-        lay.addWidget(g)
+        for index, (key, label_text) in enumerate(counter_items):
+            row, column = divmod(index, 2)
+            label = QLabel(label_text)
+            label.setObjectName("Hint")
+            label.setWordWrap(True)
+            counter_grid.addWidget(label, row, column * 2)
+            value = QLabel("—")
+            value.setObjectName("BigValue")
+            counter_grid.addWidget(value, row, column * 2 + 1)
+            self.perf_labels[key] = value
+        metrics_layout.addWidget(counters)
 
-        row = QHBoxLayout()
-        b_rst = QPushButton("重置统计")
-        b_rst.clicked.connect(self._reset_stats)
-        row.addWidget(b_rst)
-        row.addStretch(1)
-        hint = QLabel("注入耗时 < 0.1ms、抖动 < 1ms 属于正常水平；"
-                      "抖动偏大时把「设置 → 定时线程优先级」调高")
+        footer = QHBoxLayout()
+        reset = QPushButton("重置统计")
+        reset.clicked.connect(self._reset_stats)
+        footer.addWidget(reset)
+        hint = QLabel("注入耗时和定时抖动以 µs 显示；超过 1000 µs 时换算为 ms。")
         hint.setObjectName("Hint")
         hint.setWordWrap(True)
-        row.addWidget(hint, 1)
-        lay.addLayout(row)
-        lay.addStretch(1)
-        return page
+        footer.addWidget(hint, 1)
+        metrics_layout.addLayout(footer)
+        outer.addWidget(metrics)
+        return group
 
-    # ---------------------------------------------------------------- 设置页
-    def _build_settings_page(self):
-        page = QWidget()
-        outer = QVBoxLayout(page)
-        outer.setContentsMargins(10, 10, 10, 10)
-        outer.setSpacing(10)
+    def _build_log_group(self):
+        group = QGroupBox("📝 日志")
+        layout = QVBoxLayout(group)
+        layout.setContentsMargins(12, 12, 12, 12)
+        layout.setSpacing(8)
 
-        gen = QGroupBox("⚙ 引擎")
-        gl = QGridLayout(gen)
-        gl.setContentsMargins(12, 10, 12, 12)
-        gl.setSpacing(8)
+        saved_directory = self.app_settings.get("log_dir")
+        if not isinstance(saved_directory, str) or not saved_directory.strip():
+            saved_directory = os.path.join(self.paths.root, "logs")
+        self.log_view = LogView()
+        try:
+            self.log_view.set_log_directory(saved_directory)
+        except (OSError, ValueError):
+            saved_directory = os.path.join(self.paths.root, "logs")
+            try:
+                self.log_view.set_log_directory(saved_directory)
+            except (OSError, ValueError):
+                pass
+        self.log_directory = self.log_view.log_directory or saved_directory
 
-        gl.addWidget(QLabel("触发轮询周期"), 0, 0)
-        self.spin_poll = QSpinBox()
-        self.spin_poll.setRange(1, 50)
-        self.spin_poll.setValue(self.profile.poll_ms)
-        self.spin_poll.setSuffix(" ms")
-        self.spin_poll.valueChanged.connect(self._apply_engine_settings)
-        gl.addWidget(self.spin_poll, 0, 1)
+        path_row = QHBoxLayout()
+        path_row.addWidget(QLabel("日志目录"))
+        self.edit_log_directory = QLineEdit(self.log_directory)
+        self.edit_log_directory.setToolTip("日志按日期写入文本文件，可复制路径或选择其他目录。")
+        self.edit_log_directory.editingFinished.connect(self._apply_log_directory)
+        path_row.addWidget(self.edit_log_directory, 1)
+        browse = QPushButton("选择…")
+        browse.clicked.connect(self._choose_log_directory)
+        path_row.addWidget(browse)
+        open_directory = QPushButton("打开目录")
+        open_directory.clicked.connect(self._open_log_directory)
+        path_row.addWidget(open_directory)
+        layout.addLayout(path_row)
 
-        gl.addWidget(QLabel("易键鼠端口"), 0, 2)
-        self.spin_yjs_port = QSpinBox()
-        self.spin_yjs_port.setRange(1, 126)
-        self.spin_yjs_port.setValue(1)
-        self.spin_yjs_port.valueChanged.connect(self._apply_engine_settings)
-        gl.addWidget(self.spin_yjs_port, 0, 3)
+        self.log_view.setMinimumHeight(240)
+        self.log_view.setPlaceholderText("运行状态、触发记录和错误信息会显示在这里。")
+        layout.addWidget(self.log_view, 1)
+        buttons = QHBoxLayout()
+        buttons.addWidget(QLabel("级别"))
+        self.combo_log_level = QComboBox()
+        self.combo_log_level.addItem("全部", None)
+        for level, label in ((0, "错误"), (1, "信息"), (2, "警告"), (3, "成功")):
+            self.combo_log_level.addItem(label, level)
+        self.combo_log_level.currentIndexChanged.connect(self._set_log_filter)
+        buttons.addWidget(self.combo_log_level)
+        clear = QPushButton("清空日志")
+        clear.clicked.connect(self.log_view.clear)
+        buttons.addWidget(clear)
+        copy = QPushButton("复制日志")
+        copy.clicked.connect(lambda: QApplication.clipboard().setText(self.log_view.toPlainText()))
+        buttons.addWidget(copy)
+        buttons.addStretch(1)
+        layout.addLayout(buttons)
+        return group
 
-        self.chk_block_self = QCheckBox("忽略自身注入的事件（防自触发）")
-        self.chk_block_self.setChecked(True)
-        self.chk_block_self.stateChanged.connect(self._apply_engine_settings)
-        gl.addWidget(self.chk_block_self, 1, 0, 1, 2)
+    def _set_log_filter(self, index):
+        self.log_view.set_filter_level(self.combo_log_level.currentData())
 
-        self.chk_prio = QCheckBox("定时线程高优先级（延迟更低）")
-        self.chk_prio.setChecked(True)
-        self.chk_prio.stateChanged.connect(self._apply_engine_settings)
-        gl.addWidget(self.chk_prio, 1, 2, 1, 2)
+    def _choose_log_directory(self):
+        directory = QFileDialog.getExistingDirectory(
+            self, "选择日志目录", self.log_directory
+        )
+        if directory:
+            self.edit_log_directory.setText(directory)
+            self._apply_log_directory()
 
-        gl.addWidget(QLabel("随机延时下限"), 2, 0)
-        self.spin_rd_min = QSpinBox()
-        self.spin_rd_min.setRange(0, 500)
-        self.spin_rd_min.setValue(self.profile.random_delay_min_us)
-        self.spin_rd_min.setSuffix(" µs")
-        self.spin_rd_min.valueChanged.connect(self._apply_engine_settings)
-        gl.addWidget(self.spin_rd_min, 2, 1)
+    def _apply_log_directory(self):
+        directory = self.edit_log_directory.text().strip()
+        try:
+            self.log_view.set_log_directory(directory)
+        except (OSError, ValueError) as error:
+            QMessageBox.warning(self, "日志目录不可用", str(error))
+            self.edit_log_directory.setText(self.log_directory)
+            return False
+        self.log_directory = self.log_view.log_directory
+        self.edit_log_directory.setText(self.log_directory)
+        self.app_settings["log_dir"] = self.log_directory
+        try:
+            self._persist_app_settings()
+        except Exception as error:
+            self.log(f"保存日志目录失败：{error}", 0)
+        self.log(f"日志目录已设置为 {self.log_directory}", 3)
+        return True
 
-        gl.addWidget(QLabel("随机延时上限"), 2, 2)
-        self.spin_rd_max = QSpinBox()
-        self.spin_rd_max.setRange(0, 5000)
-        self.spin_rd_max.setValue(self.profile.random_delay_max_us)
-        self.spin_rd_max.setSuffix(" µs")
-        self.spin_rd_max.valueChanged.connect(self._apply_engine_settings)
-        gl.addWidget(self.spin_rd_max, 2, 3)
-        outer.addWidget(gen)
+    def _open_log_directory(self):
+        try:
+            os.makedirs(self.log_directory, exist_ok=True)
+            QDesktopServices.openUrl(QUrl.fromLocalFile(self.log_directory))
+        except OSError as error:
+            QMessageBox.warning(self, "无法打开日志目录", str(error))
 
-        # 速度补偿
-        sp = QGroupBox("🎯 位移补偿（不同 DPI / 灵敏度下让宏移动距离一致）")
-        sl = QVBoxLayout(sp)
-        sl.setContentsMargins(12, 10, 12, 12)
-        self.sld_mult_x = LabeledSlider("X 倍率", 0.1, 5.0, self.profile.speed_mult_x, 10.0, " ×", 2)
-        self.sld_mult_x.valueChanged.connect(self._apply_engine_settings)
-        sl.addWidget(self.sld_mult_x)
-        self.sld_mult_y = LabeledSlider("Y 倍率", 0.1, 5.0, self.profile.speed_mult_y, 10.0, " ×", 2)
-        self.sld_mult_y.valueChanged.connect(self._apply_engine_settings)
-        sl.addWidget(self.sld_mult_y)
-        outer.addWidget(sp)
+    def _build_window_rules_dialog(self):
+        self.window_rules_dialog = QDialog(self)
+        self.window_rules_dialog.setWindowTitle("窗口自动切档规则")
+        self.window_rules_dialog.setWindowIcon(self.windowIcon())
+        self.window_rules_dialog.setMinimumSize(700, 440)
+        self.window_rules_dialog.resize(860, 560)
+        layout = QVBoxLayout(self.window_rules_dialog)
+        layout.setContentsMargins(16, 14, 16, 16)
+        layout.setSpacing(10)
 
-        # 窗口规则
-        win = QGroupBox("🪟 按前台窗口自动切换档案")
-        wl = QVBoxLayout(win)
-        wl.setContentsMargins(12, 10, 12, 12)
+        hint = QLabel("配置前台进程 / 标题与配置档案的对应关系。应用后立即生效。")
+        hint.setObjectName("Hint")
+        hint.setWordWrap(True)
+        layout.addWidget(hint)
         self.table_win = QTableWidget(0, 4)
+        self.table_win.itemChanged.connect(self._update_window_rule_tooltip)
         self.table_win.setHorizontalHeaderLabels(["进程名", "标题关键字", "切换档案", "启用"])
         self.table_win.verticalHeader().setVisible(False)
-        self.table_win.horizontalHeader().setSectionResizeMode(3, QHeaderView.ResizeToContents)
-        self.table_win.horizontalHeader().setSectionResizeMode(0, QHeaderView.Stretch)
-        self.table_win.horizontalHeader().setSectionResizeMode(1, QHeaderView.Stretch)
-        self.table_win.horizontalHeader().setSectionResizeMode(2, QHeaderView.Stretch)
-        # 让「启用」列的复选框可以直接点
-        self.table_win.cellClicked.connect(self._on_win_cell_clicked)
-        wl.addWidget(self.table_win, 1)
-        wrow = QHBoxLayout()
-        b_addrule = QPushButton("＋ 添加规则")
-        b_addrule.clicked.connect(self._add_window_rule)
-        wrow.addWidget(b_addrule)
-        b_delrule = QPushButton("－ 删除")
-        b_delrule.setObjectName("Danger")
-        b_delrule.clicked.connect(self._del_window_rule)
-        wrow.addWidget(b_delrule)
-        b_pick = QPushButton("抓取当前前台窗口")
-        b_pick.clicked.connect(self._pick_foreground)
-        wrow.addWidget(b_pick)
-        wrow.addStretch(1)
-        wl.addLayout(wrow)
-        outer.addWidget(win, 1)
+        self.table_win.setAlternatingRowColors(True)
+        header = self.table_win.horizontalHeader()
+        header.setSectionResizeMode(0, QHeaderView.Stretch)
+        header.setSectionResizeMode(1, QHeaderView.Stretch)
+        header.setSectionResizeMode(2, QHeaderView.Stretch)
+        header.setSectionResizeMode(3, QHeaderView.ResizeToContents)
+        layout.addWidget(self.table_win, 1)
 
-        outer.addStretch(1)
-        return page
+        actions = QHBoxLayout()
+        add = QPushButton("＋ 添加规则")
+        add.clicked.connect(self._add_window_rule)
+        actions.addWidget(add)
+        delete = QPushButton("－ 删除规则")
+        delete.setObjectName("Danger")
+        delete.clicked.connect(self._del_window_rule)
+        actions.addWidget(delete)
+        self.btn_pick_foreground = QPushButton("2 秒后抓取目标窗口")
+        self.btn_pick_foreground.setToolTip("点击后切换到目标应用；两秒后读取其进程名和窗口标题。")
+        self.btn_pick_foreground.clicked.connect(self._pick_foreground)
+        actions.addWidget(self.btn_pick_foreground)
+        actions.addStretch(1)
+        layout.addLayout(actions)
 
-    # ---------------------------------------------------------------- 日志页
-    def _build_log_page(self):
-        page = QWidget()
-        lay = QVBoxLayout(page)
-        lay.setContentsMargins(10, 10, 10, 10)
-        self.log_view = LogView()
-        lay.addWidget(self.log_view, 1)
-        row = QHBoxLayout()
-        b_clear = QPushButton("清空")
-        b_clear.clicked.connect(self.log_view.clear)
-        row.addWidget(b_clear)
-        b_copy = QPushButton("复制全部")
-        b_copy.clicked.connect(lambda: QApplication.clipboard().setText(self.log_view.toPlainText()))
-        row.addWidget(b_copy)
-        row.addStretch(1)
-        lay.addLayout(row)
-        return page
+        footer = QHBoxLayout()
+        footer.addStretch(1)
+        cancel = QPushButton("取消")
+        cancel.clicked.connect(self.window_rules_dialog.reject)
+        footer.addWidget(cancel)
+        self.btn_apply_window_rules = QPushButton("应用并保存")
+        self.btn_apply_window_rules.setObjectName("Primary")
+        self.btn_apply_window_rules.clicked.connect(self._save_and_close_window_rules)
+        footer.addWidget(self.btn_apply_window_rules)
+        layout.addLayout(footer)
+
+    def _open_window_rules_dialog(self):
+        self._load_window_rules_to_table()
+        self.window_rules_dialog.exec()
+
+    def _load_window_rules_to_table(self):
+        self.table_win.setRowCount(0)
+        for raw in self.profile.window_rules:
+            rule = WindowRule.from_dict(raw)
+            row = self.table_win.rowCount()
+            self.table_win.insertRow(row)
+            for column, text in enumerate((rule.process, rule.title_kw, rule.profile)):
+                self.table_win.setItem(row, column, _window_rule_text_item(text))
+            self.table_win.setItem(row, 3, _window_rule_check_item(rule.enabled))
+
+    def _save_and_close_window_rules(self):
+        self._save_window_rules()
+        self.window_rules_dialog.accept()
 
     # ==================================================================== 状态
     def log(self, msg, level=1):
         if self.log_view:
-            self.log_view.append_log(level, msg)
+            self.log_requested.emit(int(level), str(msg))
+
+    def _append_log(self, level, message):
+        if self.log_view:
+            self.log_view.append_log(level, message)
+
+    def _on_poll_stats(self, elapsed_ms):
+        self.perf_text.setToolTip(f"最近一次轮询耗时：{elapsed_ms:.2f} ms")
 
     def _start_timers(self):
         self._ui_timer = QTimer(self)
@@ -865,24 +1622,29 @@ class MainWindow(QMainWindow):
         for obj, key in [("inject_avg", "inject_avg_us"), ("inject_max", "inject_max_us"),
                          ("jitter_avg", "timer_jitter_avg_us"),
                          ("jitter_max", "timer_jitter_max_us")]:
-            v = st.get(key, 0.0)
-            getattr(self, f"perf_{obj}").setText(
-                f"{v * 1000:.1f} µs" if v < 1 else f"{v / 1000:.2f} ms")
+            try:
+                value_us = max(0.0, float(st.get(key, 0.0) or 0.0))
+            except (TypeError, ValueError):
+                value_us = 0.0
+            formatted = f"{value_us:.1f} µs" if value_us < 1000 else f"{value_us / 1000:.2f} ms"
+            getattr(self, f"perf_{obj}").setText(formatted)
         # 通道可用性
         parts = []
         for val in (CH_LOGITECH, CH_YJS):
             ok = self.engine.channel_available(val)
-            parts.append(f"{CHANNEL_NAMES[val]}: {'✓' if ok else '✗'}")
-        self.lbl_ch_state.setText("  ".join(parts))
+            short_name = "罗技" if val == CH_LOGITECH else "易键鼠"
+            parts.append(f"{short_name} {'✓' if ok else '✗'}")
+        self.lbl_ch_state.setText("驱动状态：" + " · ".join(parts))
 
     def _refresh_recording(self):
         if self.btn_rec_stop.isEnabled():
             n = self.engine.rec_count()
-            self.lbl_rec_info.setText(f"录制中：已捕获 {n} 条事件（F6 停止）")
-        try:
-            self.perf_text.setText(f"轮询 — ms")
-        except Exception:
-            pass
+            started = self._recording_started_at or time.monotonic()
+            elapsed = max(0, int(time.monotonic() - started))
+            minutes, seconds = divmod(elapsed, 60)
+            self.lbl_rec_info.setText(
+                f"● 录制中 · {minutes:02d}:{seconds:02d} · {n} 条事件"
+            )
 
     # ==================================================================== 通道
     def _on_channel_changed(self, idx):
@@ -906,38 +1668,192 @@ class MainWindow(QMainWindow):
         except EngineError as e:
             self.log(f"校准失败：{e}", 0)
 
+    @staticmethod
+    def _cursor_position():
+        pos = QCursor.pos()
+        return pos.x(), pos.y()
+
+    @staticmethod
+    def _test_move_dx(x):
+        """尽量朝屏幕内侧试移，避免光标正好贴在屏幕边缘时测不到位移。"""
+        distance = 20
+        screens = QApplication.screens()
+        if screens:
+            left = min(screen.geometry().left() for screen in screens)
+            right = max(screen.geometry().right() for screen in screens)
+            if x + distance > right and x - distance >= left:
+                return -distance
+        return distance
+
+    @staticmethod
+    def _check_move_result(result, where):
+        if isinstance(result, int) and result < 0:
+            raise EngineError(result, where)
+
+    def _simulate_driver_move(self):
+        """用当前选择的通道做一次短距离鼠标注入，并确认系统坐标确实变化。"""
+        if self._driver_test_state is not None:
+            return
+        if self.btn_rec_stop.isEnabled() or self.engine.play_state:
+            self.log("请先停止录制或宏播放，再测试输入通道。", 2)
+            return
+
+        requested = self.combo_channel.currentData()
+        if requested is None:
+            self.log("驱动测试失败：没有选择输入通道。", 0)
+            return
+        try:
+            actual = self.engine.set_channel(int(requested))
+        except EngineError as e:
+            self.log(f"驱动测试失败：{e}", 0)
+            return
+
+        if requested != CH_AUTO and actual != requested:
+            self.log(
+                f"驱动测试失败：请求 {CHANNEL_NAMES.get(requested, requested)}，"
+                f"实际生效为 {CHANNEL_NAMES.get(actual, actual)}。未移动鼠标，"
+                "避免把回退通道误报为所选驱动成功；请检查驱动 / 设备状态。",
+                0,
+            )
+            return
+        if actual in (CH_LOGITECH, CH_YJS) and not self.engine.channel_available(actual):
+            self.log(
+                f"驱动测试失败：{CHANNEL_NAMES.get(actual, actual)} 当前不可用，未移动鼠标。",
+                0,
+            )
+            return
+
+        origin = self._cursor_position()
+        dx = self._test_move_dx(origin[0])
+        try:
+            self._check_move_result(self.engine.move_r(dx, 0), "mx_move_r")
+        except EngineError as e:
+            self.log(f"驱动测试失败：{e}", 0)
+            return
+
+        self._driver_test_state = {
+            "requested": int(requested),
+            "actual": int(actual),
+            "origin": origin,
+            "dx": dx,
+            "phase": "observe",
+            "moved": False,
+            "observed": origin,
+            "restore_error": "",
+        }
+        self.btn_test_move.setEnabled(False)
+        self.btn_test_move.setText("测试中…")
+        self.btn_calib.setEnabled(False)
+        self.combo_channel.setEnabled(False)
+        if hasattr(self, "combo_profile"):
+            self.combo_profile.setEnabled(False)
+        QTimer.singleShot(160, self._finish_driver_move_test)
+
+    def _finish_driver_move_test(self):
+        state = self._driver_test_state
+        if state is None:
+            return
+
+        if state["phase"] == "observe":
+            current = self._cursor_position()
+            state["observed"] = current
+            delta_x = current[0] - state["origin"][0]
+            state["moved"] = delta_x > 0 if state["dx"] > 0 else delta_x < 0
+            state["phase"] = "restore"
+            try:
+                self._check_move_result(
+                    self.engine.move_to(*state["origin"]), "mx_move_to (恢复光标位置)"
+                )
+            except Exception as e:  # 尽量完成状态清理，复位错误单独显示
+                state["restore_error"] = str(e)
+            QTimer.singleShot(160, self._finish_driver_move_test)
+            return
+
+        current = self._cursor_position()
+        restored = current == state["origin"]
+        name = CHANNEL_NAMES.get(state["actual"], str(state["actual"]))
+        delta_x = state["observed"][0] - state["origin"][0]
+        if state["moved"]:
+            message = (
+                f"驱动测试通过：{name} 已驱动鼠标移动，"
+                f"系统坐标变化 {delta_x:+d}px。"
+            )
+            level = 3
+        else:
+            message = (
+                f"驱动测试未通过：{name} 已收到试移指令，但未检测到光标按预期移动；"
+                "请检查驱动 / 设备连接。"
+            )
+            level = 0
+        if state["restore_error"]:
+            message += f" 光标复位失败：{state['restore_error']}"
+            level = min(level, 2)
+        elif restored:
+            message += " 光标已恢复原位。"
+        else:
+            message += " 已发送复位指令，但未确认回到原位。"
+            level = min(level, 2)
+        self.log(message, level)
+
+        self._driver_test_state = None
+        self.btn_test_move.setText("模拟移动")
+        self.btn_test_move.setEnabled(True)
+        self.btn_calib.setEnabled(True)
+        self.combo_channel.setEnabled(True)
+        if hasattr(self, "combo_profile"):
+            self.combo_profile.setEnabled(True)
+
     # ==================================================================== 录制
     def start_record(self):
         if self.btn_rec_stop.isEnabled():
             return
-        self.tabs.setCurrentIndex(0)
+        self.tabs.setCurrentIndex(1)
+        self.macro_mode_tabs.setCurrentIndex(1)
         try:
             self.engine.block_suspend(True)
             self.engine.rec_start()
         except EngineError as e:
             self.log(str(e), 0)
             return
+        self.recorded_events = []
+        self._recording_started_at = time.monotonic()
         self.btn_rec.setEnabled(False)
         self.btn_rec_stop.setEnabled(True)
-        self.lbl_rec_info.setText("录制中：请操作鼠标键盘…")
+        self.lbl_rec_info.setObjectName("RecordingState")
+        self.lbl_rec_info.setText("● 录制中 · 00:00 · 0 条事件")
+        self.lbl_rec_info.style().unpolish(self.lbl_rec_info)
+        self.lbl_rec_info.style().polish(self.lbl_rec_info)
         self.table_rec.setRowCount(0)
         self.log("开始录制", 3)
 
     def stop_record(self):
         if not self.btn_rec_stop.isEnabled():
             return
+        count = 0
         try:
-            n = self.engine.rec_stop()
+            count = self.engine.rec_stop()
+        except Exception as e:
+            self.log(f"停止录制失败：{e}", 0)
         finally:
             self.btn_rec_stop.setEnabled(False)
             self.btn_rec.setEnabled(True)
-            self.lbl_rec_info.setText(f"录制结束：{n} 条事件")
-            self.engine.block_suspend(False)
-        self.log(f"录制结束，共 {n} 条事件", 3)
+            self._recording_started_at = None
+            self.lbl_rec_info.setObjectName("Hint")
+            self.lbl_rec_info.setText(f"录制结束：{count} 条事件")
+            self.lbl_rec_info.style().unpolish(self.lbl_rec_info)
+            self.lbl_rec_info.style().polish(self.lbl_rec_info)
+            try:
+                self.engine.block_suspend(False)
+            except Exception:
+                pass
+        self.log(f"录制结束，共 {count} 条事件", 3)
         self._fill_preview()
+        self.macro_events = list(self.recorded_events)
+        self._fill_editor_table()
 
-    def _fill_preview(self):
-        events = self.engine.rec_events()
+    def _fill_preview(self, events=None):
+        events = list(events if events is not None else self.engine.rec_events())
+        self.recorded_events = events
         self.preview_events = events
         self.table_rec.setRowCount(0)
         self.table_rec.setUpdatesEnabled(False)
@@ -964,74 +1880,896 @@ class MainWindow(QMainWindow):
             out.append(ev)
         return out
 
-    def save_macro(self):
-        name = self.edit_macro_name.text().strip()
-        if not name:
-            events = getattr(self, "macro_events", [])
-            name = self.current_macro
-            if not name:
-                QMessageBox.information(self, "提示", "请先填写宏名称")
-                return
-        events = getattr(self, "macro_events", [])
-        if not events:
-            events = self._compress(self.engine.rec_events()) if self.engine.rec_count() else []
-        if not events:
-            QMessageBox.information(self, "提示", "没有可保存的事件，请先录制或编辑")
-            return
-        info = self.store.save_macro(
-            self.profile.name, name, events,
-            loop=self.spin_loops.value(), speed=self.spin_speed.value(),
-            engine=self.engine,
+    def _resize_flow_columns(self):
+        """Fit each column to its header and controls; reserve dynamic growth for parameters."""
+        table = self.table_flow
+        header = table.horizontalHeader()
+        header_metrics = header.fontMetrics()
+        widths = []
+        for column in range(table.columnCount()):
+            item = table.horizontalHeaderItem(column)
+            title = item.text() if item is not None else ""
+            widths.append(header_metrics.horizontalAdvance(title) + 24)
+
+        for row in range(table.rowCount()):
+            number_item = table.item(row, 0)
+            if number_item is not None:
+                widths[0] = max(
+                    widths[0], table.fontMetrics().horizontalAdvance(number_item.text()) + 20
+                )
+
+            action_box = table.cellWidget(row, 1)
+            if isinstance(action_box, QComboBox):
+                action_metrics = action_box.fontMetrics()
+                action_width = action_box.sizeHint().width()
+                for index in range(action_box.count()):
+                    action_width = max(
+                        action_width,
+                        action_metrics.horizontalAdvance(action_box.itemText(index)) + 52,
+                    )
+                widths[1] = max(widths[1], action_width)
+
+            delay_cell = table.cellWidget(row, 3)
+            if isinstance(delay_cell, QWidget):
+                widths[3] = max(widths[3], delay_cell.sizeHint().width())
+
+        for column in (0, 1, 3):
+            header.resizeSection(column, widths[column])
+        self._resize_flow_target_column()
+
+    def _resize_flow_target_column(self):
+        """Fit the target header, its choices and any custom parameter text."""
+        table = self.table_flow
+        header = table.horizontalHeader()
+        header_item = table.horizontalHeaderItem(2)
+        title = header_item.text() if header_item is not None else "目标 / 参数"
+        width = header.fontMetrics().horizontalAdvance(title) + 24
+        # The extra 52px covers the editable combo's horizontal padding,
+        # frame and drop-down button. Long move values grow only this column.
+        for row in range(table.rowCount()):
+            target_box = table.cellWidget(row, 2)
+            if not isinstance(target_box, QComboBox):
+                continue
+            line_edit = target_box.lineEdit()
+            font_metrics = (
+                line_edit.fontMetrics() if line_edit is not None else target_box.fontMetrics()
+            )
+            texts = [target_box.currentText()]
+            texts.extend(target_box.itemText(index) for index in range(target_box.count()))
+            for text in texts:
+                width = max(width, font_metrics.horizontalAdvance(text) + 52)
+        header.resizeSection(2, width)
+
+    def _flow_delay_boxes(self, row):
+        delay_cell = self.table_flow.cellWidget(row, 3)
+        if delay_cell is None:
+            return None, None
+        return (
+            delay_cell.findChild(QSpinBox, "FlowDelayMin"),
+            delay_cell.findChild(QSpinBox, "FlowDelayMax"),
         )
-        self.profile.macros[name] = {
-            "name": name, "steps": info.steps, "duration_us": info.duration_us,
-            "updated": info.updated, "loop": info.loop, "speed": info.speed, "tag": "",
-        }
-        self.store.save(self.profile)
+
+    def _flow_steps_from_table(self):
+        steps = []
+        for row in range(self.table_flow.rowCount()):
+            action_box = self.table_flow.cellWidget(row, 1)
+            target_box = self.table_flow.cellWidget(row, 2)
+            delay_min_box, delay_max_box = self._flow_delay_boxes(row)
+            steps.append({
+                "action": action_box.currentData() if action_box else "mouse_click",
+                "target": target_box.currentText().strip() if target_box else "",
+                "delay_min_ms": delay_min_box.value() if delay_min_box else 0,
+                "delay_max_ms": delay_max_box.value() if delay_max_box else 0,
+            })
+        return steps
+
+    def _set_flow_steps(self, steps):
+        self.table_flow.setRowCount(0)
+        for step in steps:
+            self._add_flow_step(step)
+        self._resize_flow_columns()
+
+    def _add_flow_step(self, step=None):
+        if not isinstance(step, dict):
+            step = {
+                "action": "mouse_click", "target": "左键",
+                "delay_min_ms": 0, "delay_max_ms": 0,
+            }
+        row = self.table_flow.rowCount()
+        self.table_flow.insertRow(row)
+        self.table_flow.setRowHeight(row, 44)
+        self.table_flow.setItem(row, 0, QTableWidgetItem(str(row + 1)))
+
+        action_box = QComboBox()
+        action_box.setMinimumHeight(34)
+        for label, value in FLOW_ACTIONS:
+            action_box.addItem(label, value)
+        action = step.get("action", "mouse_click")
+        index = action_box.findData(action)
+        action_box.setCurrentIndex(index if index >= 0 else action_box.findData("mouse_click"))
+        self.table_flow.setCellWidget(row, 1, action_box)
+
+        target_box = QComboBox()
+        target_box.setEditable(True)
+        target_box.setMinimumHeight(34)
+        target_box.addItems([
+            "左键", "右键", "中键", "侧键1", "侧键2", *LETTER_KEYS,
+            "Shift", "Ctrl", "Alt", "Space",
+        ])
+        target_box.setCurrentText(str(step.get("target", "左键")))
+        self.table_flow.setCellWidget(row, 2, target_box)
+        if target_box.lineEdit() is not None:
+            target_box.lineEdit().textChanged.connect(
+                lambda _text: self._resize_flow_target_column()
+            )
+
+        try:
+            delay_min_ms, delay_max_ms = flow_delay_bounds_ms(step)
+        except ValueError:
+            delay_min_ms = delay_max_ms = 0
+        delay_min_ms = min(MAX_FLOW_DELAY_MS, max(0, delay_min_ms))
+        delay_max_ms = min(MAX_FLOW_DELAY_MS, max(delay_min_ms, delay_max_ms))
+
+        delay_cell = QWidget()
+        delay_cell.setObjectName("FlowDelayRange")
+        delay_cell.setMinimumHeight(34)
+        delay_cell.setToolTip(
+            "每次执行时在最小值和最大值之间随机等待；两值相同时为固定延迟。"
+        )
+        delay_layout = QHBoxLayout(delay_cell)
+        delay_layout.setContentsMargins(0, 0, 0, 0)
+        delay_layout.setSpacing(4)
+        delay_min_box = QSpinBox()
+        delay_min_box.setObjectName("FlowDelayMin")
+        delay_min_box.setRange(0, MAX_FLOW_DELAY_MS)
+        delay_min_box.setMinimumHeight(34)
+        delay_min_box.setValue(delay_min_ms)
+        delay_min_box.setToolTip("随机延迟最小值（毫秒）")
+        separator = QLabel("~")
+        separator.setObjectName("Hint")
+        separator.setAlignment(Qt.AlignCenter)
+        delay_max_box = QSpinBox()
+        delay_max_box.setObjectName("FlowDelayMax")
+        delay_max_box.setRange(0, MAX_FLOW_DELAY_MS)
+        delay_max_box.setMinimumHeight(34)
+        delay_max_box.setValue(delay_max_ms)
+        delay_max_box.setToolTip("随机延迟最大值（毫秒）")
+        delay_layout.addWidget(delay_min_box, 1)
+        delay_layout.addWidget(separator)
+        delay_layout.addWidget(delay_max_box, 1)
+        delay_max_box.setMinimum(delay_min_ms)
+        self.table_flow.setCellWidget(row, 3, delay_cell)
+        delay_min_box.valueChanged.connect(
+            lambda value, r=row: self._on_flow_delay_min_changed(r, value)
+        )
+        action_box.currentIndexChanged.connect(lambda _=0, r=row: self._update_flow_row(r))
+        self._update_flow_row(row)
+
+    def _on_flow_delay_min_changed(self, row, value):
+        _, delay_max_box = self._flow_delay_boxes(row)
+        if delay_max_box is not None and delay_max_box.minimum() != value:
+            delay_max_box.setMinimum(value)
+
+    def _update_flow_row(self, row):
+        if not (0 <= row < self.table_flow.rowCount()):
+            return
+        action_box = self.table_flow.cellWidget(row, 1)
+        target_box = self.table_flow.cellWidget(row, 2)
+        delay_cell = self.table_flow.cellWidget(row, 3)
+        if not action_box or not target_box or not delay_cell:
+            return
+        action = action_box.currentData()
+        delay_cell.setEnabled(True)
+        if action == "delay":
+            target_box.setCurrentText("")
+            target_box.setEnabled(False)
+            delay_cell.setToolTip(
+                "每次执行时在最小值和最大值之间随机等待；两值相同时为固定延迟。"
+            )
+        else:
+            target_box.setEnabled(True)
+            delay_cell.setToolTip(
+                "在操作执行前随机等待指定范围；两值相同表示固定延迟。"
+            )
+        item = self.table_flow.item(row, 0)
+        if item:
+            item.setText(str(row + 1))
+        self._resize_flow_columns()
+
+    def _delete_flow_step(self):
+        row = self.table_flow.currentRow()
+        if row >= 0:
+            steps = self._flow_steps_from_table()
+            del steps[row]
+            self._set_flow_steps(steps)
+            if self.table_flow.rowCount():
+                self.table_flow.selectRow(min(row, self.table_flow.rowCount() - 1))
+
+    def _move_flow_step(self, delta):
+        row = self.table_flow.currentRow()
+        target = row + delta
+        if row < 0 or not (0 <= target < self.table_flow.rowCount()):
+            return
+        steps = self._flow_steps_from_table()
+        steps[row], steps[target] = steps[target], steps[row]
+        self._set_flow_steps(steps)
+        self.table_flow.selectRow(target)
+
+    def _current_mode_from_tabs(self):
+        return ("script", "record", "flow")[self.macro_mode_tabs.currentIndex()]
+
+    def _on_program_mode_changed(self, index):
+        if self._loading_program or index < 0:
+            return
+        self.current_program_mode = ("script", "record", "flow")[index]
+        self._update_program_summary()
+
+    def _reset_program_gesture_options(self):
+        self.combo_program_gesture.blockSignals(True)
+        self.combo_program_gesture.clear()
+        for label, gesture in PROGRAM_GESTURE_ITEMS:
+            self.combo_program_gesture.addItem(label, gesture)
+        self.combo_program_gesture.blockSignals(False)
+
+    def _select_program_gesture(self, gesture, combo=None):
+        combo = combo or self.combo_program_gesture
+        index = combo.findData(gesture)
+        if index < 0:
+            label = next((label for label, item in GESTURE_ITEMS if item == gesture), str(gesture))
+            combo.addItem(f"兼容：{label}", gesture)
+            index = combo.count() - 1
+        combo.setCurrentIndex(index)
+
+    def _program_binding(self, name=None):
+        name = name or self.edit_macro_name.text().strip() or self.current_macro
+        for binding in self.trigger.bindings:
+            if ((binding.action in (ActionType.PLAY_MACRO, ActionType.TOGGLE_MACRO)
+                 and binding.macro == name)
+                    or (binding.action == ActionType.RUN_SCRIPT and binding.param == name)):
+                return binding
+        return None
+
+    def _set_program_playback_settings(self, program, binding=None):
+        loops = binding.loops if binding else program.get("loop", 1)
+        speed = binding.speed if binding else program.get("speed", 1.0)
+        try:
+            loops = int(loops)
+        except (TypeError, ValueError):
+            loops = 1
+        try:
+            speed = float(speed)
+        except (TypeError, ValueError):
+            speed = 1.0
+        self.spin_loops.setValue(min(99999, max(0, loops)))
+        self.spin_speed.setValue(min(20.0, max(0.1, speed)))
+
+    @staticmethod
+    def _binding_window_label(binding):
+        if not binding or not (binding.window_process or binding.window_title):
+            return "所有窗口"
+        parts = [value for value in (binding.window_process, binding.window_title) if value]
+        return " · ".join(parts)
+
+    def _update_program_summary(self):
+        if not hasattr(self, "lbl_program_summary"):
+            return
+        name = self.edit_macro_name.text().strip() or self.current_macro
+        ready = bool(name and name == self.current_macro)
+        mode = PROGRAM_MODES.get(self.current_program_mode, "宏")
+        binding = self._program_binding(name) if name else None
+        if binding:
+            key_name = (BTN_NAMES.get(-binding.key, "鼠标按键") if is_mouse_binding(binding.key)
+                        else vk_name(binding.key))
+            state = "已启用" if binding.enabled else "已关闭"
+            self.lbl_program_summary.setText(f"{mode} · {key_name} · {state}")
+            trigger_text = f"{key_name} · {state}"
+        else:
+            self.lbl_program_summary.setText(f"{mode} · 尚未绑定热键" if name else "新程序 · 选择模式并保存")
+            trigger_text = "未绑定"
+
+        if hasattr(self, "lbl_selected_program"):
+            self.lbl_selected_program.setText(name or "选择一个程序开始")
+            self.lbl_selected_mode.setText(mode if name else "程序内容、模式与触发器将在此显示")
+            self.lbl_selected_trigger.setText(trigger_text)
+            self.lbl_selected_window.setText(self._binding_window_label(binding))
+            program = self.store.load_program(self.profile.name, name) if name else None
+            if program:
+                events = program.get("events", [])
+                count = len(events)
+                duration_us = events[-1].t_us if events else 0
+                if program.get("mode") == "flow":
+                    steps = program.get("flow_steps", [])
+                    count = len(steps)
+                    duration_us = sum(flow_delay_expected_us(step) for step in steps)
+                self.lbl_selected_steps.setText(str(count))
+                self.lbl_selected_duration.setText(f"{duration_us / 1000:.0f} ms")
+            else:
+                self.lbl_selected_steps.setText("—")
+                self.lbl_selected_duration.setText("—")
+            self.btn_edit_selected_program.setEnabled(ready)
+            self.btn_run_selected_program.setEnabled(ready)
+
+    def _load_program_detail_fields(self):
+        if not hasattr(self, "detail_hotkey"):
+            return
+        name = self.current_macro
+        binding = self._program_binding(name) if name else None
+        self._loading_program_detail = True
+        try:
+            self.detail_gesture.blockSignals(True)
+            self.detail_gesture.clear()
+            for label, gesture in PROGRAM_GESTURE_ITEMS:
+                self.detail_gesture.addItem(label, gesture)
+            if binding:
+                self.detail_hotkey.set_value(binding.key)
+                self._select_program_gesture(binding.gesture, self.detail_gesture)
+                self.detail_enabled.setChecked(binding.enabled)
+                has_window_scope = bool(binding.window_process or binding.window_title)
+                self.detail_scope.setCurrentIndex(
+                    max(0, self.detail_scope.findData(has_window_scope))
+                )
+                self.detail_window_process.setText(binding.window_process)
+                self.detail_window_title.setText(binding.window_title)
+            else:
+                self.detail_hotkey.set_value(0, "未绑定")
+                self.detail_gesture.setCurrentIndex(
+                    max(0, self.detail_gesture.findData(Gesture.TAP))
+                )
+                self.detail_enabled.setChecked(True)
+                self.detail_scope.setCurrentIndex(0)
+                self.detail_window_process.clear()
+                self.detail_window_title.clear()
+            enabled = bool(name)
+            self.program_trigger_group.setEnabled(enabled)
+            self.btn_save_program_detail.setEnabled(enabled)
+            self._program_detail_dirty = False
+            self.lbl_program_detail_dirty.hide()
+        finally:
+            self.detail_gesture.blockSignals(False)
+            self._loading_program_detail = False
+        self._on_program_detail_scope_changed(mark=False)
+
+    def _mark_program_detail_dirty(self, *args):
+        if not self._loading_program_detail and self.current_macro:
+            self._program_detail_dirty = True
+            self.lbl_program_detail_dirty.show()
+
+    def _on_program_detail_scope_changed(self, *args, mark=True):
+        specific = bool(self.detail_scope.currentData())
+        self.detail_window_process.setEnabled(specific and bool(self.current_macro))
+        self.detail_window_title.setEnabled(specific and bool(self.current_macro))
+        self.btn_capture_program_window.setEnabled(specific and bool(self.current_macro))
+        if mark:
+            self._mark_program_detail_dirty()
+
+    def _save_program_detail(self):
+        name = self.current_macro
+        if not name:
+            return False
+        key = int(self.detail_hotkey.value)
+        specific = bool(self.detail_scope.currentData())
+        process = self.detail_window_process.text().strip() if specific else ""
+        title = self.detail_window_title.text().strip() if specific else ""
+        if specific and not (process or title):
+            QMessageBox.warning(self, "运行范围不完整", "指定窗口范围至少需要填写进程名或标题关键字。")
+            return False
+
+        matches = [binding for binding in self.trigger.bindings if (
+            (binding.action in (ActionType.PLAY_MACRO, ActionType.TOGGLE_MACRO)
+             and binding.macro == name)
+            or (binding.action == ActionType.RUN_SCRIPT and binding.param == name)
+        )]
+        if key == 0:
+            for binding in matches:
+                self.trigger.bindings.remove(binding)
+        else:
+            binding = matches[0] if matches else Binding(key=key)
+            for duplicate in matches[1:]:
+                self.trigger.bindings.remove(duplicate)
+            binding.key = key
+            binding.gesture = self.detail_gesture.currentData() or Gesture.TAP
+            if self.current_program_mode == "script":
+                binding.action = ActionType.RUN_SCRIPT
+                binding.macro = ""
+                binding.param = name
+            else:
+                if binding.action == ActionType.RUN_SCRIPT:
+                    binding.action = ActionType.PLAY_MACRO
+                binding.macro = name
+                binding.param = ""
+            binding.loops = max(0, int(self.spin_loops.value()))
+            binding.speed = float(self.spin_speed.value())
+            binding.enabled = self.detail_enabled.isChecked()
+            binding.swallow = False
+            binding.window_process = process
+            binding.window_title = title
+            if not matches:
+                self.trigger.bindings.append(binding)
+
+        self._save_bindings()
+        self._refresh_bindings()
+        self._update_program_summary()
+        self._load_program_detail_fields()
+        self.log(f"已保存程序 {name} 的热键与运行范围", 3)
+        return True
+
+    def _capture_program_window(self):
+        self.btn_capture_program_window.setEnabled(False)
+        self.btn_capture_program_window.setText("请切换到目标窗口…")
+        QTimer.singleShot(2000, self._finish_capture_program_window)
+
+    def _finish_capture_program_window(self):
+        self.btn_capture_program_window.setText("拾取窗口")
+        try:
+            from ..window_watch import foreground_info
+            process, title = foreground_info()
+        except Exception as error:
+            self.log(f"读取前台窗口失败：{error}", 0)
+            self._on_program_detail_scope_changed()
+            return
+        if self._is_own_foreground(process, title):
+            self.log("尚未切换到目标应用，请重新拾取并在两秒内切换窗口。", 2)
+            self._on_program_detail_scope_changed()
+            return
+        self.detail_scope.setCurrentIndex(
+            max(0, self.detail_scope.findData(True))
+        )
+        self.detail_window_process.setText(process)
+        self.detail_window_title.setText(title)
+        self._mark_program_detail_dirty()
+        self._on_program_detail_scope_changed()
+
+    def _on_program_hotkey_changed(self, key):
+        if not self._loading_program:
+            self._sync_program_binding()
+
+    def _program_binding_field_changed(self, *args):
+        if not self._loading_program:
+            self._sync_program_binding()
+
+    def _clear_program_hotkey(self):
+        self.hk_program.set_value(0, "未绑定")
+        self._sync_program_binding()
+
+    def _sync_program_binding(self):
+        # Do not create a persistent trigger for an unsaved program. Once saved,
+        # current_macro is set and the selected hotkey is synchronized here.
+        name = self.current_macro
+        if not name or self._loading_program:
+            self._update_program_summary()
+            return
+        saved_program = self.store.load_program(self.profile.name, name)
+        mode = (saved_program.get("mode") if saved_program
+                else self.current_program_mode)
+        key = int(self.hk_program.value)
+        matches = [b for b in self.trigger.bindings if (
+            (b.action in (ActionType.PLAY_MACRO, ActionType.TOGGLE_MACRO) and b.macro == name)
+            or (b.action == ActionType.RUN_SCRIPT and b.param == name)
+        )]
+        if key == 0:
+            if matches:
+                self.trigger.bindings.remove(matches[0])
+                self._save_bindings()
+        else:
+            binding = matches[0] if matches else Binding(key=key)
+            binding.key = key
+            binding.gesture = self.combo_program_gesture.currentData() or Gesture.TAP
+            if mode == "script":
+                binding.action = ActionType.RUN_SCRIPT
+            elif binding.action == ActionType.RUN_SCRIPT:
+                binding.action = ActionType.PLAY_MACRO
+            binding.macro = "" if mode == "script" else name
+            binding.param = name if mode == "script" else ""
+            binding.loops = max(0, int(self.spin_loops.value()))
+            binding.speed = float(self.spin_speed.value())
+            binding.swallow = False
+            binding.enabled = self.chk_program_enabled.isChecked()
+            if not matches:
+                self.trigger.bindings.append(binding)
+            self._save_bindings()
+        self._refresh_bindings()
+        self._update_program_summary()
+        self._load_program_detail_fields()
+
+    def _on_program_item_clicked(self, item):
+        name = str(item.data(Qt.UserRole) or item.text())
+        if name != self.current_macro and self._program_detail_dirty:
+            result = QMessageBox.question(
+                self, "未保存更改", "当前程序的热键设置尚未保存，要先保存吗？",
+                QMessageBox.Yes | QMessageBox.No | QMessageBox.Cancel, QMessageBox.Yes,
+            )
+            if result == QMessageBox.Yes and not self._save_program_detail():
+                return
+            if result == QMessageBox.Cancel:
+                for row in range(self.list_macros.count()):
+                    previous = self.list_macros.item(row)
+                    if previous.data(Qt.UserRole) == self.current_macro:
+                        self.list_macros.setCurrentItem(previous)
+                        return
+        self.load_macro(name)
+
+    def _prepare_program_editor(self, name="", mode="script"):
+        """Reset the reusable editor dialog; the active tab determines save mode."""
+        self.current_macro = ""
+        self.current_program_legacy = False
+        self.current_program_mode = mode if mode in PROGRAM_MODES else "script"
+        self.macro_events = []
+        self.recorded_events = []
+        self.spin_speed.setValue(1.0)
+        self.spin_loops.setValue(1)
+        self._loading_program = True
+        self.edit_macro_name.setText(str(name or ""))
+        self.edit_program_script.setPlainText(DEFAULT_SCRIPT_SOURCE)
+        self._set_flow_steps(list(DEFAULT_FLOW_STEPS))
+        self._fill_preview([])
+        self._fill_editor_table()
+        self.macro_mode_tabs.setCurrentIndex({"script": 0, "record": 1, "flow": 2}[self.current_program_mode])
+        self._reset_program_gesture_options()
+        self.combo_program_gesture.setCurrentIndex(
+            max(0, self.combo_program_gesture.findData(Gesture.TAP))
+        )
+        key_in_use = any(b.key == -BTN_X1 and b.enabled for b in self.trigger.bindings)
+        self.hk_program.set_value(-BTN_X1 if not key_in_use else 0)
+        self.chk_program_enabled.setChecked(True)
+        self._loading_program = False
+        self._update_program_summary()
+
+    def _restore_program_after_editor_cancel(self, previous_name):
+        if previous_name:
+            self.load_macro(previous_name)
+            return
+        self.current_macro = ""
+        self.current_program_mode = "script"
+        self.current_program_legacy = False
+        self.edit_macro_name.clear()
+        self.edit_program_script.setPlainText(DEFAULT_SCRIPT_SOURCE)
+        self._set_flow_steps(list(DEFAULT_FLOW_STEPS))
+        self.macro_events = []
+        self.recorded_events = []
+        self._fill_preview([])
+        self._fill_editor_table()
+        self.macro_mode_tabs.setCurrentIndex(0)
+        self._update_program_summary()
+        self._load_program_detail_fields()
+
+    def _pause_other_programs_for_editor(self):
+        """Suspend global triggers and stop jobs that could race the editor."""
+        if self._program_editor_trigger_state is not None:
+            return True
+        self._program_editor_trigger_state = self.trigger.enabled
+        self.trigger.set_enabled(False)
+        self.btn_resume.setText("恢复宏")
+
+        script_stopped = self._stop_script(wait_timeout=0.5)
+        failures = []
+        for operation in (self.engine.stop_play, self.engine.rapidfire_stop,
+                          self.engine.release_all):
+            try:
+                operation()
+            except Exception as error:
+                failures.append(str(error))
+        if failures:
+            self.log("暂停程序时发生错误：" + "；".join(failures), 0)
+        self.log("程序编辑期间已暂停其他程序触发", 2)
+        return script_stopped and not failures
+
+    def _resume_program_triggers_after_editor(self):
+        previous_enabled = self._program_editor_trigger_state
+        if previous_enabled is None:
+            return
+        self._program_editor_trigger_state = None
+        self.trigger.set_enabled(previous_enabled)
+        self.btn_resume.setText("暂停宏" if previous_enabled else "恢复宏")
+        self.log("已恢复程序触发状态", 3 if previous_enabled else 2)
+
+    def _enter_program_editor(self):
+        if self._pause_other_programs_for_editor():
+            return True
+        self._resume_program_triggers_after_editor()
+        QMessageBox.warning(
+            self, "程序未能停止", "当前程序未能安全停止，暂时无法打开编辑器。请先停止运行中的程序后重试。"
+        )
+        return False
+
+    def _new_program(self):
+        # No creation-type prompt: the editor's selected mode is stored on save.
+        previous_name = self.current_macro
+        self._prepare_program_editor()
+        self.tabs.setCurrentIndex(1)
+        self.program_editor_dialog.setWindowTitle("添加程序")
+        if not self._enter_program_editor():
+            self._restore_program_after_editor_cancel(previous_name)
+            return
+        try:
+            result = self.program_editor_dialog.exec()
+        finally:
+            self._resume_program_triggers_after_editor()
+        if result != QDialog.Accepted:
+            self._restore_program_after_editor_cancel(previous_name)
+
+    def _open_program_editor(self, name=None):
+        name = name or self.current_macro
+        if not name:
+            QMessageBox.information(self, "提示", "请先从程序库选择一个程序")
+            return
+        if self._program_detail_dirty:
+            result = QMessageBox.question(
+                self, "未保存更改", "当前程序的热键设置尚未保存，要先保存吗？",
+                QMessageBox.Yes | QMessageBox.No | QMessageBox.Cancel, QMessageBox.Yes,
+            )
+            if result == QMessageBox.Yes and not self._save_program_detail():
+                return
+            if result == QMessageBox.Cancel:
+                return
+            if result == QMessageBox.No:
+                self._load_program_detail_fields()
+        previous_name = self.current_macro
+        if not self._enter_program_editor():
+            return
+        try:
+            self.load_macro(name)
+            if self.current_macro != name:
+                if previous_name:
+                    self.load_macro(previous_name)
+                return
+            self.tabs.setCurrentIndex(1)
+            self.program_editor_dialog.setWindowTitle(f"编辑程序 · {name}")
+            result = self.program_editor_dialog.exec()
+        finally:
+            self._resume_program_triggers_after_editor()
+        if result != QDialog.Accepted:
+            self._restore_program_after_editor_cancel(name)
+
+    def _edit_selected_program(self):
+        item = self.list_macros.currentItem()
+        name = (item.data(Qt.UserRole) if item else None) or self.current_macro
+        self._open_program_editor(str(name) if name else None)
+
+    def _save_and_close_program_editor(self):
+        if self.save_macro():
+            self.program_editor_dialog.accept()
+
+    def _run_selected_program(self):
+        name = self.current_macro
+        if not name:
+            self.log("请先从程序库选择一个程序。", 2)
+            return
+        program = self.store.load_program(self.profile.name, name)
+        if not program or not self._play_bound_program(
+                name, program.get("loop", 1), program.get("speed", 1.0)):
+            self.log(f"程序 {name} 无法运行，请检查内容或先保存。", 2)
+
+    def create_program(self, name, mode="script"):
+        """Programmatic create helper; interactive creation uses the editor dialog."""
+        name = str(name).strip()
+        if not name:
+            raise ValueError("请输入程序名称")
+        if mode not in PROGRAM_MODES:
+            raise ValueError(f"未知创建方式：{mode}")
+        if name in self._all_program_names():
+            raise ValueError(f"「{name}」已经存在")
+        self._prepare_program_editor(name, mode)
+        if not self.save_macro():
+            raise ValueError(f"程序「{name}」保存失败")
+        self.tabs.setCurrentIndex(1)
+        return name
+
+    def save_macro(self):
+        name = self.edit_macro_name.text().strip() or self.current_macro
+        if not name:
+            QMessageBox.information(self, "提示", "请先填写程序名称")
+            return False
+        old_name = self.current_macro
+        if name != old_name and name in self._all_program_names():
+            message = f"程序名称「{name}」已存在，请使用其他名称。"
+            self.log(message, 2)
+            QMessageBox.warning(self, "名称重复", message)
+            return False
+        was_legacy = self.current_program_legacy
+        mode = self._current_mode_from_tabs()
+        source = self.edit_program_script.toPlainText() if mode == "script" else ""
+        flow_steps = self._flow_steps_from_table() if mode == "flow" else []
+        try:
+            if mode == "script":
+                events = []
+            elif mode == "flow":
+                events = compile_flow_steps(flow_steps)
+            else:
+                source_events = self.recorded_events or self.macro_events
+                if not source_events and self.engine.rec_count():
+                    source_events = self.engine.rec_events()
+                events = self._compress(source_events) if source_events else []
+        except ValueError as e:
+            self.log(f"流程保存失败：{e}", 0)
+            return False
+
+        try:
+            info = self.store.save_program(
+                self.profile.name, name, mode=mode, events=events, source=source,
+                flow_steps=flow_steps, loop=self.spin_loops.value(),
+                speed=self.spin_speed.value(), engine=self.engine,
+            )
+        except Exception as error:
+            message = f"无法保存程序「{name}」：{error}"
+            self.log(message, 0)
+            QMessageBox.warning(self, "保存失败", message)
+            return False
+
+        # The program JSON is the source of truth. Mark it as the current item
+        # before saving profile metadata so a retry can resume if that second
+        # write fails, instead of being rejected as a duplicate new name.
         self.current_macro = name
-        self.macro_events = events
-        self.log(f"已保存宏 {name}（{info.steps} 步，{info.duration_us/1000:.0f} ms）", 3)
-        self._refresh_macro_list()
+        self.current_program_mode = mode
+        self.current_program_legacy = False
+        self.macro_events = list(events)
+        if mode == "record":
+            self.recorded_events = list(events)
+
+        if old_name and old_name != name:
+            try:
+                if was_legacy:
+                    legacy_path = self.paths.script_path(old_name)
+                    if not os.path.isfile(legacy_path):
+                        legacy_path = os.path.join(self.paths.scripts, old_name)
+                    if os.path.isfile(legacy_path):
+                        os.remove(legacy_path)
+                else:
+                    self.store.delete_macro(self.profile.name, old_name)
+            except OSError as e:
+                self.log(f"新程序已保存，但旧程序 {old_name} 清理失败：{e}", 2)
+            self.profile.macros.pop(old_name, None)
+            for binding in self.trigger.bindings:
+                refers_to_old = (
+                    (binding.action in (ActionType.PLAY_MACRO, ActionType.TOGGLE_MACRO)
+                     and binding.macro == old_name)
+                    or (binding.action == ActionType.RUN_SCRIPT and binding.param == old_name)
+                )
+                if not refers_to_old:
+                    continue
+                if mode == "script":
+                    binding.action = ActionType.RUN_SCRIPT
+                    binding.macro = ""
+                    binding.param = name
+                else:
+                    if binding.action == ActionType.RUN_SCRIPT:
+                        binding.action = ActionType.PLAY_MACRO
+                    binding.macro = name
+                    binding.param = ""
+        self.profile.macros[name] = info.to_dict()
+        try:
+            self.store.save(self.profile)
+            self._sync_program_binding()
+        except Exception as error:
+            message = (
+                f"程序内容已保存，但配置档案或触发设置未能保存：{error}。"
+                "请检查保存目录权限后重试。"
+            )
+            self.log(message, 0)
+            QMessageBox.warning(self, "部分保存", message)
+            return False
+        self._refresh_macro_list(select_name=name)
+        self._fill_editor_table()
+        self._load_program_detail_fields()
+        duration_ms = info.duration_us / 1000.0
+        self.log(f"已保存{PROGRAM_MODES[mode]} {name}（{info.steps} 步 · {duration_ms:.0f} ms）", 3)
+        return True
 
     def load_macro(self, name: str):
         if not name:
             return
-        events = self.store.load_macro_events(self.profile.name, name)
-        if not events:
-            self.log(f"宏 {name} 内容为空或读取失败", 2)
-            return
+        program = self.store.load_program(self.profile.name, name)
+        legacy = False
+        if program is None:
+            script_path = self.paths.script_path(name)
+            if not os.path.isfile(script_path):
+                # The legacy script picker exposed filenames including .mxs/.txt.
+                script_path = os.path.join(self.paths.scripts, name)
+            if not os.path.isfile(script_path):
+                self.log(f"找不到程序 {name}", 2)
+                return
+            try:
+                with open(script_path, "r", encoding="utf-8") as f:
+                    source = f.read()
+            except OSError as e:
+                self.log(f"读取脚本失败：{e}", 0)
+                return
+            program = {"name": name, "mode": "script", "source": source,
+                       "flow_steps": [], "events": [], "loop": 1, "speed": 1.0}
+            legacy = True
+
+        mode = program.get("mode", "record")
+        if mode not in PROGRAM_MODES:
+            mode = "record"
+        events = list(program.get("events", []))
         self.current_macro = name
+        self.current_program_mode = mode
+        self.current_program_legacy = legacy
         self.macro_events = events
-        self.engine.macro_set(events)
+        self.recorded_events = list(events) if mode == "record" else []
+        self._loading_program = True
         self.edit_macro_name.setText(name)
-        self.lbl_edit_title.setText(f"宏：{name} · {len(events)} 步 · {events[-1].t_us/1000:.0f} ms")
+        self.edit_program_script.setPlainText(program.get("source", ""))
+        flow_steps = program.get("flow_steps", [])
+        self._set_flow_steps(flow_steps)
+        self._fill_preview(events if mode == "record" else [])
         self._fill_editor_table()
-        self.log(f"已载入宏 {name}", 3)
+        self.macro_mode_tabs.setCurrentIndex({"script": 0, "record": 1, "flow": 2}[mode])
+        self._reset_program_gesture_options()
+        binding = self._program_binding(name)
+        if binding:
+            self.hk_program.set_value(binding.key)
+            self._select_program_gesture(binding.gesture)
+            self.chk_program_enabled.setChecked(binding.enabled)
+        else:
+            self.hk_program.set_value(0, "未绑定")
+            self.combo_program_gesture.setCurrentIndex(
+                max(0, self.combo_program_gesture.findData(Gesture.TAP))
+            )
+            self.chk_program_enabled.setChecked(True)
+        self._set_program_playback_settings(program, binding)
+        self._loading_program = False
+        self._update_program_summary()
+        self._load_program_detail_fields()
+        if events:
+            self.engine.macro_set(events)
+        self.log(f"已载入{PROGRAM_MODES[mode]} {name}", 3)
 
     def _delete_macro(self):
         item = self.list_macros.currentItem()
         if not item:
             return
-        name = item.text()
-        if QMessageBox.question(self, "删除宏", f"确定删除「{name}」？") != QMessageBox.Yes:
+        name = str(item.data(Qt.UserRole) or item.text())
+        is_legacy = bool(item.data(Qt.UserRole + 1))
+        if QMessageBox.question(self, "删除程序", f"确定删除「{name}」？") != QMessageBox.Yes:
             return
         self.store.delete_macro(self.profile.name, name)
+        if is_legacy:
+            legacy_path = self.paths.script_path(name)
+            if not os.path.isfile(legacy_path):
+                legacy_path = os.path.join(self.paths.scripts, name)
+            if os.path.isfile(legacy_path):
+                os.remove(legacy_path)
+        self.trigger.bindings = [
+            b for b in self.trigger.bindings
+            if not ((b.action in (ActionType.PLAY_MACRO, ActionType.TOGGLE_MACRO)
+                     and b.macro == name)
+                    or (b.action == ActionType.RUN_SCRIPT and b.param == name))
+        ]
         self.profile.macros.pop(name, None)
+        self._save_bindings()
         self.store.save(self.profile)
+        self.current_macro = ""
+        self.current_program_mode = "record"
+        self.current_program_legacy = False
+        self.edit_macro_name.clear()
+        self.edit_program_script.clear()
+        self.macro_events = []
+        self.recorded_events = []
         self._refresh_macro_list()
-        self.log(f"已删除宏 {name}", 2)
+        self._update_program_summary()
+        self._load_program_detail_fields()
+        self.log(f"已删除程序 {name}", 2)
 
     def _import_macro(self):
         path, _ = QFileDialog.getOpenFileName(self, "导入宏", "", "MX Macro (*.mxm *.json)")
         if not path:
             return
         name = os.path.splitext(os.path.basename(path))[0]
-        if path.endswith(".json"):
+        mode, source, flow_steps = "record", "", []
+        loop_count, speed = 1, 1.0
+        if path.lower().endswith(".json"):
             import json
             try:
                 with open(path, "r", encoding="utf-8") as f:
                     data = json.load(f)
                 events = [MxEvent.from_dict(d) for d in data.get("events", [])]
+                mode = data.get("mode", "record")
+                if mode not in PROGRAM_MODES:
+                    mode = "record"
+                source = data.get("source", "")
+                flow_steps = data.get("flow_steps", data.get("flow", [])) or []
+                loop_count = int(data.get("loop", 1))
+                speed = float(data.get("speed", 1.0))
             except Exception as e:
                 QMessageBox.warning(self, "导入失败", str(e))
                 return
@@ -1043,39 +2781,127 @@ class MainWindow(QMainWindow):
                 QMessageBox.warning(self, "导入失败", str(e))
                 return
         self.current_macro = name
-        self.macro_events = events
-        self.engine.macro_set(events)
+        self.current_program_legacy = False
+        self.macro_events = list(events)
+        self.recorded_events = list(events) if mode == "record" else []
+        self._loading_program = True
+        self.edit_macro_name.setText(name)
+        self.edit_program_script.setPlainText(source)
+        self._set_flow_steps(flow_steps)
+        self._fill_preview(events if mode == "record" else [])
+        self._fill_editor_table()
+        self.macro_mode_tabs.setCurrentIndex({"script": 0, "record": 1, "flow": 2}[mode])
+        self._reset_program_gesture_options()
+        binding = self._program_binding(name)
+        if binding:
+            self.hk_program.set_value(binding.key)
+            self._select_program_gesture(binding.gesture)
+            self.chk_program_enabled.setChecked(binding.enabled)
+        else:
+            self.hk_program.set_value(0, "未绑定")
+            self.combo_program_gesture.setCurrentIndex(
+                max(0, self.combo_program_gesture.findData(Gesture.TAP))
+            )
+            self.chk_program_enabled.setChecked(True)
+        self._set_program_playback_settings({"loop": loop_count, "speed": speed}, binding)
+        self._loading_program = False
         self.save_macro()
-        self.log(f"已导入 {name}", 3)
+        self.log(f"已导入 {PROGRAM_MODES[mode]} {name}", 3)
 
     def _export_macro(self):
-        if not self.macro_events:
-            QMessageBox.information(self, "提示", "先在宏库里载入一个宏")
+        import json
+
+        name = self.current_macro or self.edit_macro_name.text().strip() or "program"
+        mode = self._current_mode_from_tabs()
+        try:
+            source = self.edit_program_script.toPlainText() if mode == "script" else ""
+            flow_steps = self._flow_steps_from_table() if mode == "flow" else []
+            if mode == "script":
+                events = []
+            elif mode == "flow":
+                events = compile_flow_steps(flow_steps)
+            else:
+                events = list(self.recorded_events or self.macro_events)
+        except ValueError as e:
+            QMessageBox.warning(self, "导出失败", str(e))
             return
-        path, _ = QFileDialog.getSaveFileName(self, "导出宏", f"{self.current_macro or 'macro'}.mxm",
-                                              "MX Macro (*.mxm)")
+
+        filters = ("MX Macro Program (*.json)" if mode == "script" else
+                   "MX Macro Binary (*.mxm);;MX Macro Program (*.json)")
+        default_ext = ".json" if mode == "script" else ".mxm"
+        path, selected_filter = QFileDialog.getSaveFileName(
+            self, "导出程序", f"{name}{default_ext}", filters
+        )
         if not path:
             return
-        self.engine.macro_set(self.macro_events)
+        json_export = (mode == "script" or path.lower().endswith(".json")
+                       or "*.json" in (selected_filter or ""))
+        extension = ".json" if json_export else ".mxm"
+        if not path.lower().endswith(extension):
+            path = os.path.splitext(path)[0] + extension
+
         try:
-            self.engine.macro_save(path)
-            self.log(f"已导出 {path}", 3)
-        except EngineError as e:
+            if json_export:
+                payload = {
+                    "name": name, "mode": mode, "source": source,
+                    "flow_steps": flow_steps,
+                    "events": [event.to_dict() for event in events],
+                    "loop": self.spin_loops.value(), "speed": self.spin_speed.value(),
+                }
+                with open(path, "w", encoding="utf-8") as f:
+                    json.dump(payload, f, ensure_ascii=False, indent=2)
+            else:
+                if not events:
+                    QMessageBox.information(self, "提示", "当前程序没有可导出的引擎事件")
+                    return
+                self.engine.macro_set(events)
+                self.engine.macro_save(path)
+            self.log(f"已导出程序 {path}", 3)
+        except (EngineError, OSError, ValueError) as e:
             QMessageBox.warning(self, "导出失败", str(e))
 
     def play_macro(self):
-        if not self.macro_events:
-            if self.current_macro:
-                self.load_macro(self.current_macro)
-            if not self.macro_events:
-                self.log("没有可播放的宏", 2)
-                return
+        mode = self._current_mode_from_tabs()
+        if mode == "script":
+            self._run_script()
+            return
         try:
-            self.engine.macro_set(self.macro_events)
+            if mode == "flow":
+                events = compile_flow_steps(self._flow_steps_from_table())
+            else:
+                events = list(self.recorded_events or self.macro_events)
+            if not events:
+                self.log("当前程序没有可播放的事件，请先录制或添加流程步骤。", 2)
+                return
+            self.engine.macro_set(events)
             self.engine.play(self.spin_loops.value(), self.spin_speed.value())
-            self.log(f"播放宏 {self.current_macro}（循环 {self.spin_loops.value() or '∞'}）", 3)
-        except EngineError as e:
+            self.log(f"播放宏 {self.current_macro or '未命名'}（循环 {self.spin_loops.value() or '∞'}）", 3)
+        except (EngineError, ValueError) as e:
             self.log(str(e), 0)
+
+    def _play_bound_program(self, name: str, loops=1, speed=1.0) -> bool:
+        program = self.store.load_program(self.profile.name, name)
+        if program is None:
+            return False
+        mode = program.get("mode", "record")
+        if mode == "script":
+            source = program.get("source", "")
+            error = check_syntax(source)
+            if error:
+                self.log(f"脚本 {name} 语法错误：{error}", 0)
+                return False
+            return self._start_script_source(source, name)
+        try:
+            events = (compile_flow_steps(program.get("flow_steps", [])) if mode == "flow"
+                      else list(program.get("events", [])))
+            if not events:
+                return False
+            self.engine.macro_set(events)
+            self.engine.play(loops=int(loops), speed=float(speed))
+            return True
+        except (EngineError, ValueError) as e:
+            self.log(f"播放程序 {name} 失败：{e}", 0)
+            return False
 
     def stop_play(self):
         try:
@@ -1094,14 +2920,18 @@ class MainWindow(QMainWindow):
         self.log("紧急停止：已松开所有按键", 0)
 
     def _toggle_pause(self):
-        self.trigger.enabled = not self.trigger.enabled
+        if self._program_editor_trigger_state is not None:
+            # Tray actions can still arrive while the modal editor is open.
+            self.trigger.set_enabled(False)
+            self.btn_resume.setText("恢复宏")
+            self.log("编辑程序期间，其他程序保持暂停", 2)
+            return
+        self.trigger.set_enabled(not self.trigger.enabled)
         if self.trigger.enabled:
             self.btn_resume.setText("暂停宏")
-            self.trigger._sync_blocking()
             self.log("宏触发已启用", 3)
         else:
             self.btn_resume.setText("恢复宏")
-            self.trigger.clear_blocking()
             self.log("宏触发已暂停", 2)
 
     # ==================================================================== 编辑器
@@ -1113,7 +2943,7 @@ class MainWindow(QMainWindow):
         for i, ev in enumerate(self.macro_events):
             self.table_edit.insertRow(i)
             self.table_edit.setItem(i, 0, QTableWidgetItem(str(i + 1)))
-            gap = (ev.t_us - prev_t) / 1000.0
+            gap = ev.a / 1000.0 if ev.type == EV_SLEEP else (ev.t_us - prev_t) / 1000.0
             prev_t = ev.t_us
             it_delay = QTableWidgetItem(f"{gap:.1f}")
             it_delay.setData(Qt.UserRole, i)
@@ -1132,13 +2962,17 @@ class MainWindow(QMainWindow):
             ms = max(0.0, float(item.text()))
         except ValueError:
             return
-        # 重新计算时间轴：该步及之后统一平移
-        prev_t = self.macro_events[idx - 1].t_us if idx > 0 else 0
-        old = self.macro_events[idx].t_us
-        new_t = prev_t + int(ms * 1000)
-        delta = new_t - old
-        for j in range(idx, len(self.macro_events)):
-            self.macro_events[j].t_us += delta
+        if self.macro_events[idx].type == EV_SLEEP:
+            self.macro_events[idx].a = int(ms * 1000)
+        else:
+            # 重新计算时间轴：该步及之后统一平移
+            prev_t = self.macro_events[idx - 1].t_us if idx > 0 else 0
+            old = self.macro_events[idx].t_us
+            new_t = prev_t + int(ms * 1000)
+            delta = new_t - old
+            for j in range(idx, len(self.macro_events)):
+                self.macro_events[j].t_us += delta
+        self.recorded_events = list(self.macro_events)
         self.engine.macro_set(self.macro_events)
         self.log(f"第 {idx + 1} 步间隔改为 {ms:.1f} ms", 3)
 
@@ -1150,13 +2984,18 @@ class MainWindow(QMainWindow):
         ev.a = self.spin_delay.value() * 1000
         ev.t_us = self.macro_events[idx - 1].t_us if idx > 0 else 0
         self.macro_events.insert(idx, ev)
+        self.recorded_events = list(self.macro_events)
         self.engine.macro_set(self.macro_events)
         self._fill_editor_table()
         self.log("已插入延时步骤", 3)
 
     def _add_step(self):
-        self.macro_events.append(MxEvent())
-        self.macro_events[-1].type = EV_SLEEP
+        step = MxEvent()
+        step.type = EV_SLEEP
+        step.a = 50000
+        self.macro_events.append(step)
+        self.recorded_events = list(self.macro_events)
+        self.engine.macro_set(self.macro_events)
         self._fill_editor_table()
 
     def _del_step(self):
@@ -1164,6 +3003,7 @@ class MainWindow(QMainWindow):
         if row < 0 or row >= len(self.macro_events):
             return
         del self.macro_events[row]
+        self.recorded_events = list(self.macro_events)
         self.engine.macro_set(self.macro_events)
         self._fill_editor_table()
 
@@ -1175,6 +3015,8 @@ class MainWindow(QMainWindow):
         if not (0 <= j < len(self.macro_events)):
             return
         self.macro_events[row], self.macro_events[j] = self.macro_events[j], self.macro_events[row]
+        self.recorded_events = list(self.macro_events)
+        self.engine.macro_set(self.macro_events)
         self._fill_editor_table()
         self.table_edit.selectRow(j)
 
@@ -1183,209 +3025,136 @@ class MainWindow(QMainWindow):
             return
         n0 = len(self.macro_events)
         self.macro_events = self._compress(self.macro_events)
+        self.recorded_events = list(self.macro_events)
         self.engine.macro_set(self.macro_events)
         self._fill_editor_table()
         self.log(f"压缩：{n0} → {len(self.macro_events)} 步", 3)
 
     # ==================================================================== 绑定
     def _refresh_bindings(self):
-        self.table_bind.setRowCount(0)
-        for i, b in enumerate(self.trigger.bindings):
-            self.table_bind.insertRow(i)
-            key_name = (BTN_NAMES.get(-b.key, f"0x{-b.key:X}") if is_mouse_binding(b.key)
-                        else vk_name(b.key))
-            gesture = dict((g.value, t) for t, g in GESTURE_ITEMS).get(b.gesture.value, b.gesture.value)
-            action = dict((a.value, t) for t, a in ACTION_ITEMS).get(b.action.value, b.action.value)
-            self.table_bind.setItem(i, 0, QTableWidgetItem(key_name))
-            self.table_bind.setItem(i, 1, QTableWidgetItem(gesture))
-            self.table_bind.setItem(i, 2, QTableWidgetItem(action))
-            self.table_bind.setItem(i, 3, QTableWidgetItem(b.macro or b.param))
-            if not b.enabled:
-                for c in range(4):
-                    it = self.table_bind.item(i, c)
-                    if it:
-                        it.setForeground(QColor("#4A5A70"))
-        self._refresh_macro_combo()
+        """Refresh program cards after a program trigger rule is saved."""
+        if hasattr(self, "list_macros"):
+            self._refresh_macro_list()
 
-    def _refresh_macro_combo(self):
-        cur = self.combo_bind_macro.currentText()
-        self.combo_bind_macro.blockSignals(True)
-        self.combo_bind_macro.clear()
-        self.combo_bind_macro.addItem("")
-        for n in self.store.list_macros(self.profile.name):
-            self.combo_bind_macro.addItem(n)
-        if cur:
-            self.combo_bind_macro.setCurrentText(cur)
-        self.combo_bind_macro.blockSignals(False)
+    def _all_program_names(self):
+        names = list(self.store.list_macros(self.profile.name))
+        try:
+            legacy = sorted(
+                filename for filename in os.listdir(self.paths.scripts)
+                if filename.endswith((".js", ".mxs", ".txt"))
+            )
+        except FileNotFoundError:
+            legacy = []
+        for filename in legacy:
+            if filename not in names:
+                names.append(filename)
+        return names
 
-    def _new_binding(self):
-        b = Binding(key=0x05, gesture=Gesture.TAP, action=ActionType.PLAY_MACRO,
-                    macro=(self.store.list_macros(self.profile.name) or [""])[0],
-                    swallow=True)
-        self.trigger.bindings.append(b)
-        self._refresh_bindings()
-        self.table_bind.selectRow(len(self.trigger.bindings) - 1)
-        self.hk_box.set_value(b.key)
-
-    def _del_binding(self):
-        row = self.table_bind.currentRow()
-        if row < 0:
-            return
-        self.trigger.remove_binding(row)
-        self._save_bindings()
-        self._refresh_bindings()
-
-    def _toggle_binding(self):
-        row = self.table_bind.currentRow()
-        if row < 0:
-            return
-        b = self.trigger.bindings[row]
-        b.enabled = not b.enabled
-        self.trigger.set_bindings([x for x in self.trigger.bindings if x.enabled])
-        self._save_bindings()
-        self._refresh_bindings()
-
-    def _on_binding_selected(self):
-        row = self.table_bind.currentRow()
-        if row < 0 or row >= len(self.trigger.bindings):
-            return
-        self._editing_binding = row
-        b = self.trigger.bindings[row]
-        self._loading_binding = True
-        self.hk_box.set_value(b.key)
-        for i in range(self.combo_gesture.count()):
-            if self.combo_gesture.itemData(i) == b.gesture:
-                self.combo_gesture.setCurrentIndex(i)
-                break
-        for i in range(self.combo_action.count()):
-            if self.combo_action.itemData(i) == b.action:
-                self.combo_action.setCurrentIndex(i)
-                break
-        self.combo_bind_macro.setCurrentText(b.macro or "")
-        self.edit_bind_param.setText(b.param)
-        self.sld_bind_hold.setValue(b.hold_ms)
-        self.sld_bind_turbo.setValue(b.turbo_ms)
-        self.chk_bind_swallow.setChecked(b.swallow)
-        self.chk_bind_enabled.setChecked(b.enabled)
-        self._loading_binding = False
-
-    def _binding_field_changed(self, *args):
-        if self._loading_binding:
-            return
-        self._apply_binding(refresh=False)
-
-    def _apply_binding(self, refresh=True):
-        row = self._editing_binding
-        if not (0 <= row < len(self.trigger.bindings)):
-            return
-        b = self.trigger.bindings[row]
-        b.key = self.hk_box.value or b.key
-        from ..trigger import as_action, as_gesture
-        b.gesture = as_gesture(self.combo_gesture.currentData())
-        b.action = as_action(self.combo_action.currentData())
-        b.macro = self.combo_bind_macro.currentText()
-        b.param = self.edit_bind_param.text().strip()
-        b.hold_ms = int(self.sld_bind_hold.value())
-        b.turbo_ms = int(self.sld_bind_turbo.value())
-        b.swallow = self.chk_bind_swallow.isChecked()
-        b.enabled = self.chk_bind_enabled.isChecked()
-        self._save_bindings()
-        if refresh:
-            self._refresh_bindings()
-            self.log("绑定已保存", 3)
+    @staticmethod
+    def _is_own_foreground(process, title):
+        own_process = os.path.basename(sys.executable).casefold()
+        process_is_python = own_process.startswith(("python", "pythonw"))
+        packaged_process_matches = (not process_is_python
+                                    and str(process or "").casefold() == own_process)
+        return (packaged_process_matches
+                or str(title or "").casefold().startswith("mx macro"))
 
     def _save_bindings(self):
         self.profile.bindings = [b.to_dict() for b in self.trigger.bindings]
         self.store.save(self.profile)
-        self.trigger.set_bindings([b for b in self.trigger.bindings if b.enabled])
+        self.trigger.set_bindings(self.trigger.bindings)
 
     # ==================================================================== 脚本
     def _refresh_script_list(self):
-        cur = self.combo_script.currentText()
-        self.combo_script.blockSignals(True)
-        self.combo_script.clear()
-        try:
-            names = sorted(f for f in os.listdir(self.paths.scripts)
-                           if f.endswith((".js", ".mxs", ".txt")))
-        except FileNotFoundError:
-            names = []
-        for n in names:
-            self.combo_script.addItem(n)
-        if cur:
-            self.combo_script.setCurrentText(cur)
-        self.combo_script.blockSignals(False)
+        # Compatibility name kept for callers from older UI code.
+        self._refresh_macro_list()
 
     def _load_script(self, name):
-        if not name:
-            return
-        path = self.paths.script_path(name)
-        if os.path.exists(path):
-            with open(path, "r", encoding="utf-8") as f:
-                self.edit_script.setPlainText(f.read())
+        if name:
+            self.load_macro(name)
 
     def _new_script(self):
-        from PySide6.QtWidgets import QInputDialog
-        name, ok = QInputDialog.getText(self, "新建脚本", "文件名（不含扩展名）")
-        if not ok or not name.strip():
-            return
-        path = self.paths.script_path(name.strip())
-        with open(path, "w", encoding="utf-8") as f:
-            f.write("# 新脚本\nmove 10 0\nsleep 50\n")
-        self._refresh_script_list()
-        self.combo_script.setCurrentText(os.path.basename(path))
-        self.log(f"已创建脚本 {name}", 3)
+        self._new_program()
 
     def _save_script(self):
-        name = self.combo_script.currentText()
-        if not name:
-            return
-        path = self.paths.script_path(name)
-        with open(path, "w", encoding="utf-8") as f:
-            f.write(self.edit_script.toPlainText())
-        self.log(f"脚本已保存 {name}", 3)
+        self.save_macro()
 
     def _check_script_syntax(self):
-        err = check_syntax(self.edit_script.toPlainText())
+        if not hasattr(self, "edit_program_script") or not hasattr(self, "lbl_syntax"):
+            return
+        err = check_syntax(self.edit_program_script.toPlainText())
         if err:
             self.lbl_syntax.setText(f"语法错误：{err}")
-            self.lbl_syntax.setStyleSheet(f"color:{ERR}; font-size:11px;")
+            self.lbl_syntax.setObjectName("SyntaxError")
         else:
             self.lbl_syntax.setText("语法：OK")
-            self.lbl_syntax.setStyleSheet(f"color:{OK}; font-size:11px;")
+            self.lbl_syntax.setObjectName("SyntaxSuccess")
+        self.lbl_syntax.style().unpolish(self.lbl_syntax)
+        self.lbl_syntax.style().polish(self.lbl_syntax)
 
     def _run_script(self):
-        src = self.edit_script.toPlainText()
-        if not src.strip():
+        source = self.edit_program_script.toPlainText()
+        if not source.strip():
+            self.log("脚本内容为空", 2)
             return
-        self._stop_script()
+        error = check_syntax(source)
+        if error:
+            self.log(f"脚本语法错误：{error}", 0)
+            return
+        self._start_script_source(source, self.current_macro or "编辑器")
+
+    def _start_script_source(self, source: str, name: str):
+        if not self._stop_script(wait_timeout=0.5):
+            self.log("上一个脚本仍在退出，已阻止并发运行。", 0)
+            return False
+        label = name or "编辑器"
         self._script_runner = ScriptRunner(
-            self.engine, src,
-            log=lambda m: self.log(f"[脚本] {m}", 1),
-            on_done=lambda: self.log("脚本执行完成", 3),
-            on_error=lambda e: self.log(f"[脚本错误] {e}", 0),
+            self.engine, source,
+            log=lambda msg: self.log(f"[脚本:{label}] {msg}", 1),
+            on_done=lambda: self.log(f"脚本 {label} 执行完成", 3),
+            on_error=lambda error: self.log(f"[脚本:{label} 错误] {error}", 0),
         )
         self._script_runner.start()
-        self.log("脚本开始执行", 3)
+        self.log(f"脚本 {label} 开始执行", 3)
+        return True
 
-    def _stop_script(self):
-        if self._script_runner and self._script_runner.is_alive():
-            self._script_runner.stop()
-            self.log("脚本已停止", 2)
+    def _stop_script(self, wait_timeout=0.25):
+        runner = self._script_runner
+        if not runner or not runner.is_alive():
+            return True
+        runner.stop()
+        runner.join(timeout=max(0.0, float(wait_timeout)))
+        if runner.is_alive():
+            self.log("脚本仍在退出，已拒绝启动另一个程序。", 0)
+            return False
+        self.log("脚本已停止", 2)
+        return True
 
     def _run_script_by_name(self, name: str) -> bool:
-        path = self.paths.script_path(name)
-        if not os.path.exists(path):
-            self.log(f"找不到脚本 {name}", 0)
+        program = self.store.load_program(self.profile.name, name)
+        if program is not None:
+            if program.get("mode") != "script":
+                self.log(f"程序 {name} 不是脚本模式", 0)
+                return False
+            source = program.get("source", "")
+        else:
+            path = self.paths.script_path(name)
+            if not os.path.isfile(path):
+                path = os.path.join(self.paths.scripts, name)
+            if not os.path.isfile(path):
+                self.log(f"找不到脚本 {name}", 0)
+                return False
+            try:
+                with open(path, "r", encoding="utf-8") as f:
+                    source = f.read()
+            except OSError as e:
+                self.log(f"读取脚本 {name} 失败：{e}", 0)
+                return False
+        error = check_syntax(source)
+        if error:
+            self.log(f"脚本 {name} 语法错误：{error}", 0)
             return False
-        with open(path, "r", encoding="utf-8") as f:
-            src = f.read()
-        runner = ScriptRunner(
-            self.engine, src,
-            log=lambda m: self.log(f"[脚本:{name}] {m}", 1),
-            on_error=lambda e: self.log(f"[脚本:{name}] 错误 {e}", 0),
-        )
-        runner.start()
-        return True
+        return self._start_script_source(source, name)
 
     # ==================================================================== 性能
     def _reset_stats(self):
@@ -1393,35 +3162,61 @@ class MainWindow(QMainWindow):
         self.log("统计已重置", 3)
 
     # ==================================================================== 设置
+    def _on_random_delay_min_changed(self, value):
+        self.spin_rd_max.blockSignals(True)
+        try:
+            self.spin_rd_max.setMinimum(int(value))
+        finally:
+            self.spin_rd_max.blockSignals(False)
+        self._apply_engine_settings()
+
     def _apply_engine_settings(self, *args):
         try:
+            poll_ms = _bounded_int(self.spin_poll.value(), 4, 1, 50)
+            speed_x = _bounded_float(self.sld_mult_x.value(), 1.0, 0.1, 5.0)
+            speed_y = _bounded_float(self.sld_mult_y.value(), 1.0, 0.1, 5.0)
+            delay_min = _bounded_int(self.spin_rd_min.value(), 0, 0, 5000)
+            delay_max = max(delay_min, _bounded_int(self.spin_rd_max.value(), delay_min, 0, 5000))
+            yjs_port = _bounded_int(self.spin_yjs_port.value(), 1, 1, 126)
+            block_injected = self.chk_block_self.isChecked()
+            timer_priority = self.chk_prio.isChecked()
+
             cfg = self.engine.get_config()
             cfg.poll_hz = 1000
-            cfg.timer_priority = 1 if self.chk_prio.isChecked() else 0
-            cfg.block_injected = 1 if self.chk_block_self.isChecked() else 0
-            cfg.random_delay_min_us = self.spin_rd_min.value()
-            cfg.random_delay_max_us = self.spin_rd_max.value()
-            cfg.yjs_port = self.spin_yjs_port.value()
+            cfg.timer_priority = int(timer_priority)
+            cfg.block_injected = int(block_injected)
+            cfg.random_delay_min_us = delay_min
+            cfg.random_delay_max_us = delay_max
+            cfg.yjs_port = yjs_port
             self.engine.set_config(cfg)
-            self.engine.set_speed(self.sld_mult_x.value(), self.sld_mult_y.value())
-            self.trigger.set_poll_ms(self.spin_poll.value())
-            self.profile.poll_ms = self.spin_poll.value()
-            self.profile.speed_mult_x = self.sld_mult_x.value()
-            self.profile.speed_mult_y = self.sld_mult_y.value()
-            self.profile.random_delay_min_us = self.spin_rd_min.value()
-            self.profile.random_delay_max_us = self.spin_rd_max.value()
+            self.engine.set_speed(speed_x, speed_y)
+            self.trigger.set_poll_ms(poll_ms)
+            self.perf_text.setText(f"轮询间隔 {poll_ms} ms")
+
+            self.profile.poll_ms = poll_ms
+            self.profile.speed_mult_x = speed_x
+            self.profile.speed_mult_y = speed_y
+            self.profile.random_delay_min_us = delay_min
+            self.profile.random_delay_max_us = delay_max
+            self.app_settings.update({
+                "block_injected": block_injected,
+                "timer_priority": timer_priority,
+                "yjs_port": yjs_port,
+            })
         except Exception as e:
             self.log(f"应用设置失败：{e}", 0)
+
+    def _update_window_rule_tooltip(self, item):
+        if item is not None and item.column() < 3:
+            item.setToolTip(item.text())
 
     def _add_window_rule(self):
         r = self.table_win.rowCount()
         self.table_win.insertRow(r)
-        self.table_win.setItem(r, 0, QTableWidgetItem(""))
-        self.table_win.setItem(r, 1, QTableWidgetItem(""))
-        self.table_win.setItem(r, 2, QTableWidgetItem(""))
-        chk = QTableWidgetItem("")
-        chk.setCheckState(Qt.Checked)
-        self.table_win.setItem(r, 3, chk)
+        self.table_win.setItem(r, 0, _window_rule_text_item())
+        self.table_win.setItem(r, 1, _window_rule_text_item())
+        self.table_win.setItem(r, 2, _window_rule_text_item(self.profile.name))
+        self.table_win.setItem(r, 3, _window_rule_check_item(True))
 
     def _del_window_rule(self):
         r = self.table_win.currentRow()
@@ -1429,36 +3224,53 @@ class MainWindow(QMainWindow):
             self.table_win.removeRow(r)
 
     def _pick_foreground(self):
-        from ..window_watch import foreground_info
-        proc, title = foreground_info()
+        self.btn_pick_foreground.setEnabled(False)
+        self.btn_pick_foreground.setText("请切换到目标窗口…")
+        QTimer.singleShot(2000, self._finish_pick_foreground)
+
+    def _finish_pick_foreground(self):
+        self.btn_pick_foreground.setEnabled(True)
+        self.btn_pick_foreground.setText("2 秒后抓取目标窗口")
+        try:
+            from ..window_watch import foreground_info
+            proc, title = foreground_info()
+        except Exception as e:
+            self.log(f"读取前台窗口失败：{e}", 0)
+            return
+        if self._is_own_foreground(proc, title):
+            self.log("尚未切换到目标应用；请再次点击，然后在两秒内切换窗口。", 2)
+            return
         r = self.table_win.rowCount()
         self._add_window_rule()
-        self.table_win.setItem(r, 0, QTableWidgetItem(proc))
-        self.table_win.setItem(r, 1, QTableWidgetItem(title[:40]))
-        self.table_win.setItem(r, 2, QTableWidgetItem(self.profile.name))
+        self.table_win.setItem(r, 0, _window_rule_text_item(proc))
+        self.table_win.setItem(r, 1, _window_rule_text_item(title[:40]))
+        self.table_win.setItem(r, 2, _window_rule_text_item(self.profile.name))
         self.log(f"抓取到 {proc} / {title[:40]}", 3)
-
-    def _on_win_cell_clicked(self, row, col):
-        if col != 3:
-            return
-        it = self.table_win.item(row, 3)
-        if it is None:
-            return
-        it.setCheckState(Qt.Unchecked if it.checkState() == Qt.Checked else Qt.Checked)
 
     def _save_window_rules(self):
         rules = []
-        for r in range(self.table_win.rowCount()):
-            def _txt(c):
-                it = self.table_win.item(r, c)
-                return it.text() if it else ""
-            chk = self.table_win.item(r, 3)
+        valid_profiles = set(self.store.list_profiles()) | {self.profile.name}
+        for row in range(self.table_win.rowCount()):
+            def text_at(column):
+                item = self.table_win.item(row, column)
+                return item.text().strip() if item else ""
+
+            process, title_kw, target = (text_at(0), text_at(1), text_at(2))
+            if not process and not title_kw:
+                continue  # 忽略空白占位行，避免无条件切档。
+            if not target or target not in valid_profiles:
+                self.log(f"窗口规则第 {row + 1} 行的目标档案无效，已跳过。", 2)
+                continue
+            check = self.table_win.item(row, 3)
             rules.append(WindowRule(
-                process=_txt(0), title_kw=_txt(1), profile=_txt(2),
-                enabled=(chk.checkState() == Qt.Checked if chk else True),
+                process=process,
+                title_kw=title_kw,
+                profile=target,
+                enabled=(check.checkState() == Qt.Checked if check else True),
             ).to_dict())
         self.profile.window_rules = rules
         self.store.save(self.profile)
+        self.window_rules_changed.emit([WindowRule.from_dict(rule) for rule in rules])
 
     # ==================================================================== 档案
     def _refresh_profile_combo(self):
@@ -1470,28 +3282,122 @@ class MainWindow(QMainWindow):
         self.combo_profile.blockSignals(False)
         self._refresh_macro_list()
 
-    def _refresh_macro_list(self):
+    def _refresh_macro_list(self, select_name=None):
+        if not hasattr(self, "list_macros"):
+            return
+        selected_name = select_name or self.current_macro
+        self.list_macros.blockSignals(True)
         self.list_macros.clear()
-        for n in self.store.list_macros(self.profile.name):
-            info = self.profile.macros.get(n, {})
-            steps = info.get("steps", "?")
-            ms = info.get("duration_us", 0) / 1000
-            it = QListWidgetItem(f"{n}   ·   {steps} 步 · {ms:.0f} ms")
-            it.setData(Qt.UserRole, n)
-            self.list_macros.addItem(it)
-        self._refresh_macro_combo()
+        selected_item = None
+        for name in self._all_program_names():
+            program = self.store.load_program(self.profile.name, name)
+            is_legacy = program is None
+            if program is not None:
+                mode = program.get("mode", "record")
+                event_count = len(program.get("events", []))
+                duration_us = 0
+                if mode == "flow":
+                    duration_us = sum(
+                        flow_delay_expected_us(step)
+                        for step in program.get("flow_steps", [])
+                    )
+                elif program.get("events"):
+                    duration_us = program["events"][-1].t_us
+            else:
+                mode = "script"
+                event_count = 0
+                duration_us = 0
+            mode_label = PROGRAM_MODES.get(mode, "脚本")
+            binding = self._program_binding(name)
+            trigger_label = "未绑定"
+            if binding:
+                trigger_label = (BTN_NAMES.get(-binding.key, "鼠标按键")
+                                 if is_mouse_binding(binding.key) else vk_name(binding.key))
+            state = "🟢" if binding and binding.enabled else "⚪"
+            item = QListWidgetItem(f"{state}  {name}     [{trigger_label}]")
+            item.setSizeHint(QSize(180, 48))
+            item.setData(Qt.UserRole, name)
+            item.setData(Qt.UserRole + 1, is_legacy)
+            item.setToolTip(
+                f"{name}\n{mode_label} · {duration_us / 1000:.0f} ms\n"
+                f"热键：{trigger_label} · {'已启用' if binding and binding.enabled else '未启用'}\n"
+                f"范围：{self._binding_window_label(binding)}"
+            )
+            self.list_macros.addItem(item)
+            if name == selected_name:
+                selected_item = item
+        if selected_item is not None:
+            self.list_macros.setCurrentItem(selected_item)
+        self.list_macros.blockSignals(False)
+        self._filter_program_list(self.search_program.text())
+
+    def _filter_program_list(self, text):
+        if not hasattr(self, "list_macros"):
+            return
+        query = str(text or "").strip().casefold()
+        visible_count = 0
+        for row in range(self.list_macros.count()):
+            item = self.list_macros.item(row)
+            name = str(item.data(Qt.UserRole) or "")
+            visible = not query or query in name.casefold()
+            item.setHidden(not visible)
+            visible_count += int(visible)
+        has_programs = self.list_macros.count() > 0
+        if not has_programs:
+            self.lbl_empty_programs.setText("◈\n还没有程序\n点击“添加程序”开始创建")
+        elif visible_count == 0:
+            self.lbl_empty_programs.setText("未找到匹配的程序")
+        self.list_macros.setVisible(visible_count > 0)
+        self.lbl_empty_programs.setVisible(visible_count == 0)
 
     def _on_profile_combo(self, name):
         if name and name != self.profile.name:
             self._switch_profile(name)
 
     def _switch_profile(self, name: str):
+        name = str(name or "").strip()
+        if not name or name == self.profile.name:
+            return
+        if name not in self.store.list_profiles():
+            self.log(f"找不到配置档案：{name}", 0)
+            return
         self.store.save(self.profile)
         self.profile = self.store.load(name)
         self._load_profile_into_ui()
+        try:
+            self._persist_app_settings()
+        except Exception as error:
+            self.log(f"保存全局设置失败：{error}", 0)
+        self.window_rules_changed.emit(
+            [WindowRule.from_dict(rule) for rule in self.profile.window_rules]
+        )
         self.log(f"已切换到配置 {name}", 3)
 
     def _load_profile_into_ui(self):
+        self._normalize_profile_values()
+        self.app_settings["profile"] = self.profile.name
+        if hasattr(self, "lbl_profile_badge"):
+            self.lbl_profile_badge.setText(f"◉  {self.profile.name}")
+        self.current_macro = ""
+        self.current_program_mode = "script"
+        self.current_program_legacy = False
+        self.macro_events = []
+        self.recorded_events = []
+        self._loading_program = True
+        self.edit_macro_name.clear()
+        self.edit_program_script.clear()
+        self._set_flow_steps([])
+        self._fill_preview([])
+        self._fill_editor_table()
+        self.macro_mode_tabs.setCurrentIndex(0)
+        self.hk_program.set_value(0, "未绑定")
+        self._reset_program_gesture_options()
+        self.combo_program_gesture.setCurrentIndex(
+            max(0, self.combo_program_gesture.findData(Gesture.TAP))
+        )
+        self.chk_program_enabled.setChecked(True)
+        self._loading_program = False
+
         # 通道
         for i in range(self.combo_channel.count()):
             if self.combo_channel.itemData(i) == self.profile.channel:
@@ -1503,17 +3409,26 @@ class MainWindow(QMainWindow):
                 except EngineError:
                     pass
                 break
+        controls = (
+            self.spin_poll, self.sld_mult_x, self.sld_mult_y,
+            self.spin_rd_min, self.spin_rd_max,
+        )
+        for control in controls:
+            control.blockSignals(True)
         try:
-            self.engine.set_speed(self.profile.speed_mult_x, self.profile.speed_mult_y)
-        except Exception:
-            pass
-        self.trigger.set_poll_ms(self.profile.poll_ms)
-        self.spin_poll.setValue(self.profile.poll_ms)
-        self.sld_mult_x.setValue(self.profile.speed_mult_x)
-        self.sld_mult_y.setValue(self.profile.speed_mult_y)
+            self.spin_poll.setValue(self.profile.poll_ms)
+            self.sld_mult_x.setValue(self.profile.speed_mult_x)
+            self.sld_mult_y.setValue(self.profile.speed_mult_y)
+            self.spin_rd_min.setValue(self.profile.random_delay_min_us)
+            self.spin_rd_max.setRange(self.profile.random_delay_min_us, 5000)
+            self.spin_rd_max.setValue(self.profile.random_delay_max_us)
+        finally:
+            for control in controls:
+                control.blockSignals(False)
+        self._apply_engine_settings()
 
         self.trigger.bindings = [Binding.from_dict(d) for d in self.profile.bindings]
-        self.trigger.set_bindings([b for b in self.trigger.bindings if b.enabled])
+        self.trigger.set_bindings(self.trigger.bindings)
         self._refresh_bindings()
 
         self.table_win.setRowCount(0)
@@ -1521,19 +3436,18 @@ class MainWindow(QMainWindow):
             rule = WindowRule.from_dict(r)
             i = self.table_win.rowCount()
             self.table_win.insertRow(i)
-            self.table_win.setItem(i, 0, QTableWidgetItem(rule.process))
-            self.table_win.setItem(i, 1, QTableWidgetItem(rule.title_kw))
-            self.table_win.setItem(i, 2, QTableWidgetItem(rule.profile))
-            chk = QTableWidgetItem("")
-            chk.setCheckState(Qt.Checked if rule.enabled else Qt.Unchecked)
-            self.table_win.setItem(i, 3, chk)
+            self.table_win.setItem(i, 0, _window_rule_text_item(rule.process))
+            self.table_win.setItem(i, 1, _window_rule_text_item(rule.title_kw))
+            self.table_win.setItem(i, 2, _window_rule_text_item(rule.profile))
+            self.table_win.setItem(i, 3, _window_rule_check_item(rule.enabled))
 
         self.spin_speed.setValue(1.0)
         self.spin_loops.setValue(1)
         self.chk_osd.setChecked(self.profile.osd_enabled)
 
         self._refresh_profile_combo()
-        self._refresh_script_list()
+        self._update_program_summary()
+        self._load_program_detail_fields()
 
     def _new_profile(self):
         from PySide6.QtWidgets import QInputDialog
@@ -1575,19 +3489,31 @@ class MainWindow(QMainWindow):
         if getattr(self, "osd", None) and self.chk_osd.isChecked():
             self.osd.show_text(f"{kind}\n{desc}")
 
+    def _persist_app_settings(self):
+        existing = self.store.load_settings()
+        settings = dict(existing) if isinstance(existing, dict) else {}
+        settings.update(self.app_settings)
+        settings.update({
+            "profile": self.profile.name,
+            "channel": self.profile.channel,
+            "minimize_to_tray": True,
+            "osd": self.chk_osd.isChecked(),
+            "block_injected": self.chk_block_self.isChecked(),
+            "timer_priority": self.chk_prio.isChecked(),
+            "yjs_port": self.spin_yjs_port.value(),
+            "theme": self.theme_mode,
+            "log_dir": self.log_directory,
+        })
+        self.store.save_settings(settings)
+        self.app_settings = settings
+
     def closeEvent(self, e):
         # 保存所有状态
         try:
-            self._save_window_rules()
             self.store.save(self.profile)
-            self.store.save_settings({
-                "profile": self.profile.name,
-                "channel": self.profile.channel,
-                "minimize_to_tray": True,
-                "osd": self.chk_osd.isChecked(),
-            })
-        except Exception:
-            pass
+            self._persist_app_settings()
+        except Exception as error:
+            self.log(f"保存退出状态失败：{error}", 0)
         # 有托盘时关闭窗口只是收到托盘，程序继续工作
         tray = getattr(self, "tray", None)
         if tray is not None and getattr(tray, "tray", None) is not None \

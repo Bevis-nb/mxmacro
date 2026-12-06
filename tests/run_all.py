@@ -7,10 +7,14 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.dirname(HERE))
 
 import test_script  # noqa: E402
+import test_programs  # noqa: E402
 import test_trigger  # noqa: E402
 import test_ui  # noqa: E402
 
-MODULES = [("脚本引擎", test_script), ("触发器", test_trigger), ("界面", test_ui)]
+MODULES = [
+    ("脚本引擎", test_script), ("程序 / 流程", test_programs),
+    ("触发器", test_trigger), ("界面", test_ui),
+]
 
 
 def main():

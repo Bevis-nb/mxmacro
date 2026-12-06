@@ -7,6 +7,8 @@ from .engine import (
 )
 
 # ------------------------------------------------------------------ 虚拟键码
+LETTER_KEYS = tuple(chr(code) for code in range(ord("A"), ord("Z") + 1))
+
 VK_NAMES: dict[int, str] = {
     0x01: "鼠标左键", 0x02: "鼠标右键", 0x04: "鼠标中键",
     0x05: "鼠标侧键1", 0x06: "鼠标侧键2",
@@ -26,8 +28,8 @@ for _i in range(1, 25):
     VK_NAMES[0x6F + _i] = f"F{_i}"
 for _i in range(10):
     VK_NAMES[0x30 + _i] = str(_i)
-for _c in range(ord("A"), ord("Z") + 1):
-    VK_NAMES[_c] = chr(_c)
+for _letter in LETTER_KEYS:
+    VK_NAMES[ord(_letter)] = _letter
 for _i in range(10):
     VK_NAMES[0x60 + _i] = f"小键盘{_i}"
 VK_NAMES.update({0x6A: "小键盘*", 0x6B: "小键盘+", 0x6D: "小键盘-",
@@ -41,7 +43,15 @@ def vk_name(vk: int) -> str:
 
 
 def name_to_vk(name: str) -> int | None:
-    return NAME_TO_VK.get(name.strip())
+    key = name.strip()
+    vk = NAME_TO_VK.get(key)
+    if vk is not None:
+        return vk
+    # Accept either case for ASCII letters; their virtual-key codes are the
+    # same, and users naturally type lower-case names into scripts and flows.
+    if len(key) == 1 and key.isascii() and key.isalpha():
+        return ord(key.upper())
+    return None
 
 
 def btn_name(mask: int) -> str:
