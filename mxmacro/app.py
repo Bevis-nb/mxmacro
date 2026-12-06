@@ -13,7 +13,7 @@ from .engine import EngineUnavailable, MxEngine
 from .osd import Osd
 from .profiles import Paths, ProfileStore, WindowRule
 from .ui.main_window import MainWindow
-from .ui.theme import QSS
+from .ui.theme import qss_for
 from .window_watch import WindowWatcher, foreground_info
 
 
@@ -66,6 +66,7 @@ class AppContext:
         # 主窗口切档案时同步托盘菜单 / 窗口规则 / OSD 提示
         self._orig_switch = self.win._switch_profile
         self.win._switch_profile = self._switch_from_ui
+        self.win.trigger.set_profile_hook(self.switch_profile)
         self.win.tray = self.tray
 
         self._sync_all()
@@ -112,11 +113,15 @@ def main():
     app.setApplicationName("MX Macro")
     app.setOrganizationName("MXMacro")
     app.setQuitOnLastWindowClosed(False)     # 关窗后留在托盘
-    app.setStyleSheet(QSS)
-    app.setFont(QFont("Microsoft YaHei UI", 9))
 
     paths = Paths()
     store = ProfileStore(paths)
+    saved_settings = store.load_settings()
+    theme = saved_settings.get("theme", "light") if isinstance(saved_settings, dict) else "light"
+    theme = str(theme).casefold()
+    theme = theme if theme in {"light", "dark"} else "light"
+    app.setStyleSheet(qss_for(theme))
+    app.setFont(QFont("Microsoft YaHei UI", 9))
 
     # ---------- 引擎 ----------
     try:

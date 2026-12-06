@@ -29,7 +29,9 @@ from .engine import (
 
 
 class Gesture(str, Enum):
-    TAP = "tap"                # 单击
+    TAP = "tap"                # 点击（按下后松开）
+    PRESS = "press"            # 按下瞬间
+    RELEASE = "key_release"    # 松开瞬间
     DOUBLE_TAP = "double"      # 双击
     TRIPLE_TAP = "triple"      # 三连击
     HOLD = "hold"              # 长按（超过 hold_ms 才算）
@@ -334,6 +336,7 @@ class TriggerManager(QObject):
             st.hold_fired = False
             if key >= 0:  # mouse state was emitted for every physical event above
                 self.state_changed.emit(str(key), True)
+            self._fire(rules, Gesture.PRESS, now)
             self._fire(rules, Gesture.HOLD_START, now)
             for b in rules:
                 if b.gesture == Gesture.TURBO:
@@ -346,6 +349,7 @@ class TriggerManager(QObject):
             held_ms = (now - st.down_at) * 1000.0
             if key >= 0:  # mouse state was emitted for every physical event above
                 self.state_changed.emit(str(key), False)
+            self._fire(rules, Gesture.RELEASE, now)
 
             # 长按结束
             self._pending_hold.pop(key, None)

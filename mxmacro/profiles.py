@@ -93,9 +93,15 @@ class WindowRule:
 
     @staticmethod
     def from_dict(d):
+        d = d if isinstance(d, dict) else {}
+        enabled = d.get("enabled", True)
+        if isinstance(enabled, str):
+            enabled = enabled.strip().casefold() not in {"", "0", "false", "no", "off"}
         return WindowRule(
-            process=d.get("process", ""), title_kw=d.get("title_kw", ""),
-            profile=d.get("profile", ""), enabled=d.get("enabled", True),
+            process=str(d.get("process", "") or "").strip(),
+            title_kw=str(d.get("title_kw", "") or "").strip(),
+            profile=str(d.get("profile", "") or "").strip(),
+            enabled=bool(enabled),
         )
 
 

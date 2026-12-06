@@ -1,6 +1,9 @@
 """通用小部件：无边框标题栏、数值标签、日志视图、快捷键捕获框。"""
 from __future__ import annotations
 
+import datetime
+import os
+
 from PySide6.QtCore import Qt, Signal, QPoint, QSize
 from PySide6.QtGui import QColor, QFont, QPainter, QPainterPath, QPixmap, QMouseEvent, QPen
 from PySide6.QtWidgets import (
@@ -8,7 +11,7 @@ from PySide6.QtWidgets import (
     QPlainTextEdit, QFrame,
 )
 
-from .theme import ACCENT, BORDER, TEXT, TEXT_DIM, TITLE_BAR_QSS
+from .theme import TITLE_BAR_QSS, palette_for, title_bar_qss_for
 from ..engine import BTN_LEFT, BTN_MIDDLE, BTN_RIGHT, BTN_X1, BTN_X2
 
 
@@ -17,6 +20,7 @@ class TitleBar(QWidget):
     minimize_clicked = Signal()
     maximize_clicked = Signal()
     close_clicked = Signal()
+    theme_clicked = Signal()
 
     def __init__(self, parent, title="MX Macro", subtitle=""):
         super().__init__(parent)
@@ -47,14 +51,18 @@ class TitleBar(QWidget):
 
         lay.addStretch(1)
 
+        self.btn_theme = self._win_btn("☾", "ThemeBtn")
+        self.btn_theme.setToolTip("切换为深色主题")
+        self.btn_theme.clicked.connect(self.theme_clicked.emit)
         self.btn_min = self._win_btn("—", "WinBtn")
         self.btn_max = self._win_btn("□", "WinBtn")
         self.btn_close = self._win_btn("✕", "WinClose")
         self.btn_min.clicked.connect(self.minimize_clicked.emit)
         self.btn_max.clicked.connect(self.maximize_clicked.emit)
         self.btn_close.clicked.connect(self.close_clicked.emit)
-        for b in (self.btn_min, self.btn_max, self.btn_close):
+        for b in (self.btn_theme, self.btn_min, self.btn_max, self.btn_close):
             lay.addWidget(b)
+        self.set_theme("light")
 
     def _win_btn(self, text, obj):
         b = QPushButton(text)
@@ -62,6 +70,12 @@ class TitleBar(QWidget):
         b.setCursor(Qt.PointingHandCursor)
         b.setFixedSize(QSize(34, 26))
         return b
+
+    def set_theme(self, mode):
+        dark = str(mode).casefold() == "dark"
+        self.setStyleSheet(title_bar_qss_for("dark" if dark else "light"))
+        self.btn_theme.setText("☀" if dark else "☾")
+        self.btn_theme.setToolTip("切换为浅色主题" if dark else "切换为深色主题")
 
     @staticmethod
     def _logo_pixmap(size=44) -> QPixmap:
@@ -112,7 +126,7 @@ class LabeledSlider(QWidget):
         lay.setSpacing(8)
         self.title = QLabel(title)
         self.title.setMinimumWidth(84)
-        self.title.setStyleSheet(f"color:{TEXT_DIM}; font-weight:600;")
+        self.title.setObjectName("Hint")
         lay.addWidget(self.title)
 
         from PySide6.QtWidgets import QSlider
@@ -145,27 +159,120 @@ class LabeledSlider(QWidget):
 
 # ============================== 日志 =======================================
 class LogView(QPlainTextEdit):
-    COLORS = {0: "#F87171", 1: "#94A3B8", 2: "#F59E0B", 3: "#34D399"}
+    LEVEL_NAMES = {0: "错误", 1: "信息", 2: "警告", 3: "成功"}
+    LEVEL_COLORS = {
+        "light": {0: "#B42318", 1: "#475467", 2: "#B54708", 3: "#067647"},
+        "dark": {0: "#F87171", 1: "#CBD5E1", 2: "#F59E0B", 3: "#34D399"},
+    }
+    MAX_ENTRIES = 2000
 
-    def __init__(self, parent=None):
+    def __init__(self, parent=None, log_directory=None):
         super().__init__(parent)
+        self.setObjectName("LogView")
         self.setReadOnly(True)
-        self.setMaximumBlockCount(2000)
+        self.setMaximumBlockCount(self.MAX_ENTRIES)
+        self._entries: list[tuple[datetime.datetime, int, str]] = []
+        self._filter_level: int | None = None
+        self._log_directory = ""
+        self._theme = "light"
+        self._level_colors = self.LEVEL_COLORS[self._theme]
+        self._timestamp_color = "#667085"
+        self.set_theme(self._theme)
+        if log_directory:
+            self.set_log_directory(log_directory)
+
+    @property
+    def log_directory(self):
+        return self._log_directory
+
+    def set_log_directory(self, path):
+        raw_path = str(path or "").strip()
+        if not raw_path:
+            raise ValueError("日志目录不能为空")
+        path = os.path.abspath(os.path.expanduser(raw_path))
+        os.makedirs(path, exist_ok=True)
+        if not os.path.isdir(path):
+            raise OSError(f"日志路径不是目录：{path}")
+        self._log_directory = path
+
+    def set_theme(self, mode="light"):
+        self._theme = "dark" if str(mode).casefold() == "dark" else "light"
+        colors = palette_for(self._theme)
+        self._level_colors = self.LEVEL_COLORS[self._theme]
+        self._timestamp_color = "#94A3B8" if self._theme == "dark" else "#667085"
         self.setStyleSheet(
-            "background:#080F1C; border:1px solid #1E3A5F; border-radius:8px;"
-            "font-family: Consolas, 'Cascadia Mono', monospace; font-size: 11px;"
-            "color:#94A3B8; padding:6px;"
+            "QPlainTextEdit#LogView {"
+            f"background:{colors['BG_ALT']}; border:1px solid {colors['BORDER']}; "
+            f"border-radius:10px; color:{colors['TEXT']}; padding:8px; "
+            "font-family: Consolas, 'Cascadia Mono', monospace; font-size:11px;"
+            "}"
+        )
+        self._rebuild_view()
+
+    def _rebuild_view(self):
+        super().clear()
+        for entry in self._entries:
+            if self._filter_level is None or entry[1] == self._filter_level:
+                self._render_entry(*entry)
+
+    def set_filter_level(self, level=None):
+        self._filter_level = None if level is None else int(level)
+        self._rebuild_view()
+
+    def _current_log_file(self):
+        if not self._log_directory:
+            return ""
+        return os.path.join(self._log_directory, f"mxmacro-{datetime.date.today():%Y-%m-%d}.log")
+
+    def _write_entry(self, timestamp, level, message):
+        path = self._current_log_file()
+        if not path:
+            return
+        try:
+            timestamp_text = timestamp.strftime("%Y-%m-%d %H:%M:%S.%f")[:-3]
+            with open(path, "a", encoding="utf-8") as stream:
+                stream.write(
+                    f"{timestamp_text} [{self.LEVEL_NAMES.get(level, '信息')}] {message}\n"
+                )
+        except OSError:
+            # Logging must never prevent an input action or destabilize the UI.
+            pass
+
+    def _render_entry(self, timestamp, level, message):
+        color = self._level_colors.get(level, self._level_colors[1])
+        safe = (message.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
+                .replace("\n", "<br>"))
+        ts = timestamp.strftime("%H:%M:%S.%f")[:-3]
+        self.appendHtml(
+            f'<span style="color:{self._timestamp_color}">{ts}</span> '
+            f'<span style="color:{color}">{safe}</span>'
         )
 
     def append_log(self, level: int, msg: str):
-        import datetime
-        ts = datetime.datetime.now().strftime("%H:%M:%S.%f")[:-3]
-        color = self.COLORS.get(level, "#94A3B8")
-        safe = (msg.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;"))
-        self.appendHtml(
-            f'<span style="color:#4A5A70">{ts}</span> '
-            f'<span style="color:{color}">{safe}</span>'
-        )
+        try:
+            level = int(level)
+        except (TypeError, ValueError, OverflowError):
+            level = 1
+        message = str(msg)
+        timestamp = datetime.datetime.now()
+        entry = (timestamp, level, message)
+        self._entries.append(entry)
+        if len(self._entries) > self.MAX_ENTRIES:
+            del self._entries[:len(self._entries) - self.MAX_ENTRIES]
+        self._write_entry(timestamp, level, message)
+        if self._filter_level is None or self._filter_level == level:
+            self._render_entry(*entry)
+
+    def clear(self):
+        self._entries.clear()
+        super().clear()
+        path = self._current_log_file()
+        if path:
+            try:
+                with open(path, "w", encoding="utf-8"):
+                    pass
+            except OSError:
+                pass
 
 
 # ============================== 键位捕获 ===================================

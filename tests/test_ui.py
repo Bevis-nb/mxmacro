@@ -1,4 +1,5 @@
 """界面层测试：真正构建主窗口并走一遍录制→保存→编辑→绑定→设置流程。"""
+import datetime
 import os
 import shutil
 import sys
@@ -7,13 +8,15 @@ import tempfile
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
+from PySide6.QtCore import Qt  # noqa: E402
 from PySide6.QtTest import QTest  # noqa: E402
-from PySide6.QtWidgets import QApplication  # noqa: E402
+from PySide6.QtWidgets import (QApplication, QGroupBox, QScrollArea, QTabWidget,
+                               QTableWidgetItem)  # noqa: E402
 
 from mxmacro.engine import (BTN_LEFT, BTN_RIGHT, BTN_X1, CH_LOGITECH, CH_SENDINPUT,
                             EV_MOUSE_DOWN, EV_MOUSE_MOVE, EV_MOUSE_UP, EV_SLEEP,
                             FLAG_ABSOLUTE, MxEvent)  # noqa: E402
-from mxmacro.profiles import Paths, ProfileStore  # noqa: E402
+from mxmacro.profiles import Paths, Profile, ProfileStore  # noqa: E402
 from mxmacro.trigger import ActionType, Binding, Gesture  # noqa: E402
 from mxmacro.ui.main_window import MainWindow  # noqa: E402
 
@@ -53,6 +56,30 @@ def test_window_builds():
     assert win.tabs.count() == 4
     assert [win.tabs.tabText(i) for i in range(4)] == ["首页", "宏编程", "设置", "关于"]
     assert win.mouse_diagram is not None
+    win.close()
+    shutil.rmtree(tmp, ignore_errors=True)
+
+
+def test_settings_are_one_scrolling_page_with_four_sections():
+    win, _, tmp = make_window()
+    settings_page = win.tabs.widget(2)
+    assert settings_page.findChild(QScrollArea) is not None
+    titles = {box.title() for box in settings_page.findChildren(QGroupBox)}
+    assert "🖱 使用的驱动" in titles
+    assert "🎯 X / Y 轴移动速度" in titles
+    assert "⚡ 性能" in titles
+    assert "📝 运行日志" in titles
+    assert not settings_page.findChild(QTabWidget)
+    win.close()
+    shutil.rmtree(tmp, ignore_errors=True)
+
+
+def test_program_detail_exposes_press_release_click_and_window_scope():
+    win, _, tmp = make_window()
+    labels = [win.detail_gesture.itemText(i) for i in range(win.detail_gesture.count())]
+    assert labels == ["按下", "抬起", "点击"]
+    assert win.detail_scope.itemText(0) == "所有窗口"
+    assert win.detail_scope.itemText(1) == "指定窗口"
     win.close()
     shutil.rmtree(tmp, ignore_errors=True)
 
@@ -163,6 +190,26 @@ def test_script_program_persists_editable_source_and_trigger():
     shutil.rmtree(tmp, ignore_errors=True)
 
 
+def test_program_detail_saves_press_gesture_enabled_state_and_window_scope():
+    win, _, tmp = make_window()
+    win.create_program("press_scope", "script")
+    win.detail_hotkey.set_value(-BTN_X1)
+    win.detail_gesture.setCurrentIndex(win.detail_gesture.findData(Gesture.PRESS))
+    win.detail_enabled.setChecked(False)
+    win.detail_scope.setCurrentIndex(1)
+    win.detail_window_process.setText("game.exe")
+    assert win._save_program_detail()
+
+    binding = next(b for b in win.trigger.bindings if b.param == "press_scope")
+    assert binding.key == -BTN_X1
+    assert binding.gesture.value == "press"
+    assert not binding.enabled
+    assert binding.window_process == "game.exe"
+    assert binding.window_title == ""
+    win.close()
+    shutil.rmtree(tmp, ignore_errors=True)
+
+
 def test_program_rename_moves_storage_and_trigger():
     win, _, tmp = make_window()
     win.create_program("old_name", "script")
@@ -246,6 +293,85 @@ def test_settings_applied():
     win._apply_engine_settings()
     assert win.profile.poll_ms == 8
     assert abs(win.profile.speed_mult_x - 1.5) < 1e-6
+    assert win.perf_text.text() == "轮询间隔 8 ms"
+    win.close()
+    shutil.rmtree(tmp, ignore_errors=True)
+
+
+def test_settings_persist_profile_and_global_engine_options():
+    win, eng, tmp = make_window()
+    win.spin_poll.setValue(9)
+    win.sld_mult_x.setValue(1.4)
+    win.sld_mult_y.setValue(1.8)
+    win.spin_rd_min.setValue(120)
+    win.spin_rd_max.setValue(240)
+    win.spin_yjs_port.setValue(12)
+    win.chk_block_self.setChecked(False)
+    win.chk_prio.setChecked(False)
+    win.close()
+
+    profile = win.store.load("default")
+    settings = win.store.load_settings()
+    assert profile.poll_ms == 9
+    assert abs(profile.speed_mult_x - 1.4) < 1e-6
+    assert abs(profile.speed_mult_y - 1.8) < 1e-6
+    assert profile.random_delay_min_us == 120
+    assert profile.random_delay_max_us == 240
+    assert settings["yjs_port"] == 12
+    assert settings["block_injected"] is False
+    assert settings["timer_priority"] is False
+    assert eng.get_config().yjs_port == 12
+    assert eng.get_config().block_injected == 0
+    assert eng.get_config().timer_priority == 0
+    shutil.rmtree(tmp, ignore_errors=True)
+
+
+def test_theme_toggle_persists_light_dark_choice():
+    win, _, tmp = make_window()
+    assert win.theme_mode == "light"
+    assert win.log_view._theme == "light"
+    win._toggle_theme()
+    assert win.theme_mode == "dark"
+    assert win.log_view._theme == "dark"
+    assert win.store.load_settings()["theme"] == "dark"
+    win._toggle_theme()
+    assert win.theme_mode == "light"
+    assert win.log_view._theme == "light"
+    win.close()
+    shutil.rmtree(tmp, ignore_errors=True)
+
+
+def test_settings_loads_legacy_string_booleans_and_clamps_port():
+    tmp = tempfile.mkdtemp(prefix="mxm_test_")
+    paths = Paths(tmp)
+    store = ProfileStore(paths)
+    store.save_settings({
+        "profile": "default", "block_injected": "false",
+        "timer_priority": "0", "yjs_port": 500,
+    })
+    eng = FakeEngine()
+    win = MainWindow(eng, store, paths)
+    assert not win.chk_block_self.isChecked()
+    assert not win.chk_prio.isChecked()
+    assert win.spin_yjs_port.value() == 126
+    assert eng.get_config().block_injected == 0
+    assert eng.get_config().timer_priority == 0
+    win.close()
+    shutil.rmtree(tmp, ignore_errors=True)
+
+
+def test_performance_metrics_format_us_and_ms_without_poll_placeholder_reset():
+    win, eng, tmp = make_window()
+    stats = eng.get_stats()
+    stats["inject_avg_us"] = 1500
+    stats["inject_max_us"] = 750
+    eng.get_stats = lambda: stats
+    win._refresh_status()
+    assert win.perf_inject_avg.text() == "1.50 ms"
+    assert win.perf_inject_max.text() == "750.0 µs"
+    win.perf_text.setText("轮询间隔 4 ms")
+    win._refresh_recording()
+    assert win.perf_text.text() == "轮询间隔 4 ms"
     win.close()
     shutil.rmtree(tmp, ignore_errors=True)
 
@@ -306,10 +432,32 @@ def test_driver_simulation_does_not_report_fallback_as_success():
 def test_window_rules():
     win, eng, tmp = make_window()
     win._add_window_rule()
-    win.table_win.setItem(0, 0, __import__("PySide6.QtWidgets", fromlist=["QTableWidgetItem"])
-                          .QTableWidgetItem("cs2.exe"))
+    win.table_win.setItem(0, 0, QTableWidgetItem("cs2.exe"))
     win._save_window_rules()
     assert win.profile.window_rules[0]["process"] == "cs2.exe"
+    assert win.profile.window_rules[0]["profile"] == "default"
+    win.close()
+    shutil.rmtree(tmp, ignore_errors=True)
+
+
+def test_empty_window_rule_is_ignored_instead_of_matching_every_window():
+    win, _, tmp = make_window()
+    win._add_window_rule()
+    flags = win.table_win.item(0, 3).flags()
+    assert flags & Qt.ItemIsUserCheckable
+    win._save_window_rules()
+    assert win.profile.window_rules == []
+    win.close()
+    shutil.rmtree(tmp, ignore_errors=True)
+
+
+def test_cancelled_window_rule_edits_are_not_committed_on_profile_switch():
+    win, _, tmp = make_window()
+    win._add_window_rule()
+    win.table_win.item(0, 0).setText("game.exe")
+    win.store.save(Profile(name="Other"))
+    win._switch_profile("Other")
+    assert win.store.load("default").window_rules == []
     win.close()
     shutil.rmtree(tmp, ignore_errors=True)
 
@@ -330,6 +478,26 @@ def test_log_and_status():
     assert "hello" in win.log_view.toPlainText()
     win._refresh_status()
     assert "引擎" in win.lbl_engine.text()
+    win.close()
+    shutil.rmtree(tmp, ignore_errors=True)
+
+
+def test_log_filter_and_daily_file_output():
+    win, _, tmp = make_window()
+    win.log("info entry", 1)
+    win.log("error entry", 0)
+    log_file = os.path.join(win.log_directory, f"mxmacro-{datetime.date.today():%Y-%m-%d}.log")
+    with open(log_file, "r", encoding="utf-8") as stream:
+        contents = stream.read()
+    assert "info entry" in contents and "error entry" in contents
+
+    win.combo_log_level.setCurrentIndex(win.combo_log_level.findData(0))
+    visible = win.log_view.toPlainText()
+    assert "error entry" in visible and "info entry" not in visible
+    win.log_view.clear()
+    assert win.log_view.toPlainText() == ""
+    with open(log_file, "r", encoding="utf-8") as stream:
+        assert stream.read() == ""
     win.close()
     shutil.rmtree(tmp, ignore_errors=True)
 

@@ -75,6 +75,18 @@ def test_triple():
     assert r.fired and r.fired[-1] == "tell_user", r.fired
 
 
+def test_press_and_release_gestures_fire_on_each_edge():
+    r = Rig(
+        Binding(key=-BTN_X1, gesture=Gesture.PRESS, action=ActionType.PLAY_MACRO),
+        Binding(key=-BTN_X1, gesture=Gesture.RELEASE, action=ActionType.SEND_KEYS,
+                param="ctrl+a"),
+    )
+    r.press(30.0)
+    assert r.fired == ["play_macro"]
+    r.release(30.05)
+    assert r.fired == ["play_macro", "send_keys"]
+
+
 def test_hold():
     r = Rig(Binding(key=-BTN_X1, gesture=Gesture.HOLD, action=ActionType.SEND_KEYS,
                     param="ctrl+a", hold_ms=300))
