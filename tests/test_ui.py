@@ -86,7 +86,7 @@ def test_settings_are_one_scrolling_page_with_four_sections():
     assert "🖱 使用的驱动" in titles
     assert "🎯 X / Y 轴移动速度" in titles
     assert "⚡ 性能" in titles
-    assert "📝 运行日志" in titles
+    assert "📝 日志" in titles
     assert not settings_page.findChild(QTabWidget)
     win.close()
     shutil.rmtree(tmp, ignore_errors=True)

@@ -30,7 +30,7 @@ from ..programs import (
     DEFAULT_FLOW_STEPS, DEFAULT_SCRIPT_SOURCE, FLOW_ACTIONS, MAX_FLOW_DELAY_MS,
     PROGRAM_MODES, compile_flow_steps, flow_delay_bounds_ms, flow_delay_expected_us,
 )
-from ..trigger import ActionType, Binding, Gesture, TriggerManager, is_mouse_binding
+from ..trigger import ActionType, Binding, Gesture, TriggerManager, as_gesture, is_mouse_binding
 from ..tray import make_icon
 from .theme import ERR, OK, WARN, qss_for
 from .widgets import HotkeyBox, LabeledSlider, LogView, MouseDiagram, StatusDot, TitleBar
@@ -2411,7 +2411,7 @@ class MainWindow(QMainWindow):
             for duplicate in matches[1:]:
                 self.trigger.bindings.remove(duplicate)
             binding.key = key
-            binding.gesture = self.detail_gesture.currentData() or Gesture.TAP
+            binding.gesture = as_gesture(self.detail_gesture.currentData())
             if self.current_program_mode == "script":
                 binding.action = ActionType.RUN_SCRIPT
                 binding.macro = ""
@@ -2505,7 +2505,7 @@ class MainWindow(QMainWindow):
         else:
             binding = matches[0] if matches else Binding(key=key)
             binding.key = key
-            binding.gesture = self.combo_program_gesture.currentData() or Gesture.TAP
+            binding.gesture = as_gesture(self.combo_program_gesture.currentData())
             if mode == "script":
                 binding.action = ActionType.RUN_SCRIPT
             elif binding.action == ActionType.RUN_SCRIPT:

@@ -25,8 +25,6 @@ def main():
         for name in sorted(n for n in dir(mod) if n.startswith("test_")):
             fn = getattr(mod, name)
             try:
-                if os.environ.get("GITHUB_ACTIONS"):
-                    print(f"::notice::RUNNING {title}.{name}", flush=True)
                 fn()
                 print(f"  PASS {name}")
                 total += 1
