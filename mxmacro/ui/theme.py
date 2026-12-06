@@ -64,9 +64,9 @@ QWidget {{
 }}
 QMainWindow {{ background: transparent; }}
 QDialog {{ background: {c['BG']}; border: 1px solid {c['BORDER']}; }}
-QWidget#AppShell {{ background: {c['PANEL']}; }}
+QWidget#AppShell {{ background: transparent; }}
 QWidget#Workspace {{
-    background: {c['PANEL']}; border: none; border-radius: 0;
+    background: {c['PANEL']}; border: 1px solid {c['BORDER']}; border-radius: 22px;
 }}
 QWidget#WorkspaceBody {{ background: {c['PANEL']}; }}
 QWidget#NavRail {{
@@ -75,7 +75,7 @@ QWidget#NavRail {{
 QWidget#MainContent {{ background: {c['BG_ALT']}; }}
 QWidget#StatusBar {{
     background: {c['PANEL']}; border-top: 1px solid {c['BORDER']};
-    border-bottom-left-radius: 0; border-bottom-right-radius: 0;
+    border-bottom-left-radius: 22px; border-bottom-right-radius: 22px;
 }}
 QWidget#MainTabs {{ background: transparent; }}
 QTabWidget#MainTabs::pane {{ border: none; background: transparent; }}
@@ -293,7 +293,7 @@ def title_bar_qss_for(mode="light"):
 QWidget#TitleBar {{
     background: {c['PANEL']};
     border-bottom: 1px solid {c['BORDER']};
-    border-top-left-radius: 0; border-top-right-radius: 0;
+    border-top-left-radius: 22px; border-top-right-radius: 22px;
 }}
 QLabel#TitleText {{ color: {c['TEXT']}; font-size: 13px; font-weight: 800; }}
 QLabel#TitleVer {{ color: {c['TEXT_DIM']}; font-size: 10px; }}

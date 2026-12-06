@@ -134,6 +134,7 @@ class MainWindow(QMainWindow):
         self._script_runner: ScriptRunner | None = None
 
         self.setWindowTitle("MX Macro")
+        self.setAttribute(Qt.WA_TranslucentBackground, True)
         self.setWindowFlags(Qt.FramelessWindowHint | Qt.Window)
         self.setWindowIcon(make_icon())
         app = QApplication.instance()

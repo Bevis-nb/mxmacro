@@ -20,7 +20,7 @@ from mxmacro.engine import (BTN_LEFT, BTN_RIGHT, BTN_X1, CH_LOGITECH, CH_SENDINP
 from mxmacro.profiles import Paths, Profile, ProfileStore  # noqa: E402
 from mxmacro.trigger import ActionType, Gesture  # noqa: E402
 from mxmacro.ui.main_window import MainWindow  # noqa: E402
-from mxmacro.ui.theme import qss_for  # noqa: E402
+from mxmacro.ui.theme import qss_for, title_bar_qss_for  # noqa: E402
 
 from tests.fake_engine import FakeEngine  # noqa: E402
 
@@ -61,12 +61,18 @@ def test_window_builds():
     assert not win.windowIcon().isNull()
     assert not QApplication.instance().windowIcon().isNull()
     assert not win.program_editor_dialog.windowIcon().isNull()
+    assert win.testAttribute(Qt.WA_TranslucentBackground)
     assert win.centralWidget().layout().getContentsMargins() == (0, 0, 0, 0)
     style = qss_for("light")
     shell_rule = style.split("QWidget#AppShell {", 1)[1].split("}", 1)[0]
     workspace_rule = style.split("QWidget#Workspace {", 1)[1].split("}", 1)[0]
+    status_rule = style.split("QWidget#StatusBar {", 1)[1].split("}", 1)[0]
+    title_rule = title_bar_qss_for("light").split("QWidget#TitleBar {", 1)[1].split("}", 1)[0]
     assert "qlineargradient" not in shell_rule
-    assert "border-radius: 0" in workspace_rule
+    assert "background: transparent" in shell_rule
+    assert "border-radius: 22px" in workspace_rule
+    assert "border-bottom-left-radius: 22px" in status_rule
+    assert "border-top-left-radius: 22px" in title_rule
     win.close()
     shutil.rmtree(tmp, ignore_errors=True)
 
