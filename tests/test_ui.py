@@ -232,6 +232,9 @@ def test_flow_key_target_list_contains_every_letter():
     win._add_flow_step({"action": "key_press", "target": "A", "delay_ms": 0})
     row = win.table_flow.rowCount() - 1
     target_box = win.table_flow.cellWidget(row, 2)
+    assert win.table_flow.rowHeight(row) >= 40
+    assert all(win.table_flow.cellWidget(row, column).minimumHeight() >= 32
+               for column in (1, 2, 3))
     assert all(target_box.findText(letter) >= 0 for letter in "ABCDEFGHIJKLMNOPQRSTUVWXYZ")
     target_box.setCurrentText("Z")
     assert win._flow_steps_from_table()[row]["target"] == "Z"

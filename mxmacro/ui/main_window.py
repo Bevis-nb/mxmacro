@@ -842,8 +842,11 @@ class MainWindow(QMainWindow):
         layout.addLayout(row)
 
         self.table_flow = QTableWidget(0, 4)
+        self.table_flow.setObjectName("FlowTable")
         self.table_flow.setHorizontalHeaderLabels(["#", "操作", "目标 / 参数", "延迟 (ms)"])
         self.table_flow.verticalHeader().setVisible(False)
+        self.table_flow.verticalHeader().setDefaultSectionSize(44)
+        self.table_flow.verticalHeader().setMinimumSectionSize(40)
         self.table_flow.setAlternatingRowColors(True)
         self.table_flow.setSelectionBehavior(QAbstractItemView.SelectRows)
         self.table_flow.horizontalHeader().setSectionResizeMode(0, QHeaderView.ResizeToContents)
@@ -1883,9 +1886,11 @@ class MainWindow(QMainWindow):
             step = {"action": "mouse_click", "target": "左键", "delay_ms": 0}
         row = self.table_flow.rowCount()
         self.table_flow.insertRow(row)
+        self.table_flow.setRowHeight(row, 44)
         self.table_flow.setItem(row, 0, QTableWidgetItem(str(row + 1)))
 
         action_box = QComboBox()
+        action_box.setMinimumHeight(34)
         for label, value in FLOW_ACTIONS:
             action_box.addItem(label, value)
         action = step.get("action", "mouse_click")
@@ -1895,6 +1900,7 @@ class MainWindow(QMainWindow):
 
         target_box = QComboBox()
         target_box.setEditable(True)
+        target_box.setMinimumHeight(34)
         target_box.addItems([
             "左键", "右键", "中键", "侧键1", "侧键2", *LETTER_KEYS,
             "Shift", "Ctrl", "Alt", "Space",
@@ -1903,6 +1909,7 @@ class MainWindow(QMainWindow):
         self.table_flow.setCellWidget(row, 2, target_box)
 
         delay_box = QSpinBox()
+        delay_box.setMinimumHeight(34)
         delay_box.setRange(0, 600000)
         delay_box.setSuffix(" ms")
         delay_box.setValue(max(0, int(step.get("delay_ms", 0) or 0)))

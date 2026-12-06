@@ -60,7 +60,7 @@ QWidget {{
     background: {c['BG']};
     color: {c['TEXT']};
     font-family: "Microsoft YaHei UI", "Segoe UI", sans-serif;
-    font-size: 12px;
+    font-size: 13px;
 }}
 QMainWindow {{ background: transparent; }}
 QDialog {{ background: {c['BG']}; border: 1px solid {c['BORDER']}; }}
@@ -89,7 +89,7 @@ QLabel#NavLogo {{
     color: white; border-radius: 14px; font-size: 14px; font-weight: 900;
 }}
 QLabel#PageTitle {{ color: {c['TEXT']}; font-size: 21px; font-weight: 800; }}
-QLabel#PageSubtitle {{ color: {c['TEXT_DIM']}; font-size: 11px; }}
+QLabel#PageSubtitle {{ color: {c['TEXT_DIM']}; font-size: 12px; }}
 QPushButton#NavButton {{
     background: transparent; border: none; border-radius: 13px; color: {c['TEXT_DIM']};
     padding: 0; font-size: 20px; font-weight: 700;
@@ -121,7 +121,7 @@ QGroupBox::title {{
 }}
 
 QLabel {{ background: transparent; }}
-QLabel#Hint {{ color: {c['TEXT_DIM']}; font-size: 11px; }}
+QLabel#Hint {{ color: {c['TEXT_DIM']}; font-size: 12px; }}
 QLabel#BigValue {{ color: {c['ACCENT']}; font-size: 14px; font-weight: 700; }}
 QLabel#MetricValue {{ color: {c['ACCENT']}; font-size: 19px; font-weight: 700; }}
 QLabel#Badge {{
@@ -134,8 +134,8 @@ QLabel#HomeTitle {{ color: {c['TEXT']}; font-size: 20px; font-weight: 800; }}
 QLabel#HomeMouseStatus {{ color: {c['TEXT_DIM']}; font-size: 12px; }}
 QLabel#MonitorState {{ color: {c['OK']}; font-weight: 700; }}
 QLabel#MonitorStatePaused {{ color: {c['WARN']}; font-weight: 700; }}
-QLabel#SyntaxError {{ color: {c['ERR']}; font-size: 11px; }}
-QLabel#SyntaxSuccess {{ color: {c['OK']}; font-size: 11px; }}
+QLabel#SyntaxError {{ color: {c['ERR']}; font-size: 12px; }}
+QLabel#SyntaxSuccess {{ color: {c['OK']}; font-size: 12px; }}
 QLabel#RecordingState {{ color: {c['ERR']}; font-weight: 700; }}
 QLabel#SettingsHeading {{ color: {c['TEXT']}; font-size: 22px; font-weight: 800; }}
 QLabel#AboutTitle {{ color: {c['TEXT']}; font-size: 26px; font-weight: 800; }}
@@ -220,6 +220,13 @@ QComboBox QAbstractItemView {{
     background: {c['PANEL']}; border: 1px solid {c['BORDER_HI']};
     selection-background-color: {c['PANEL_HI']}; outline: none;
 }}
+QTableWidget#FlowTable {{ font-size: 13px; alternate-background-color: {c['PANEL']}; }}
+QTableWidget#FlowTable QComboBox,
+QTableWidget#FlowTable QLineEdit,
+QTableWidget#FlowTable QSpinBox {{
+    font-size: 14px; min-height: 32px; padding: 3px 8px;
+}}
+QTableWidget#FlowTable QComboBox::drop-down {{ width: 26px; }}
 
 QSlider::groove:horizontal {{ height: 5px; background: {c['BORDER']}; border-radius: 3px; }}
 QSlider::sub-page:horizontal {{ background: {c['ACCENT']}; border-radius: 3px; }}
