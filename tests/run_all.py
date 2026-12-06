@@ -25,12 +25,16 @@ def main():
         for name in sorted(n for n in dir(mod) if n.startswith("test_")):
             fn = getattr(mod, name)
             try:
+                if os.environ.get("GITHUB_ACTIONS"):
+                    print(f"::notice::RUNNING {title}.{name}", flush=True)
                 fn()
                 print(f"  PASS {name}")
                 total += 1
             except Exception as e:      # noqa: BLE001
                 print(f"  FAIL {name}: {type(e).__name__}: {e}")
                 failed.append(f"{title}.{name}")
+                if os.environ.get("GITHUB_ACTIONS"):
+                    print(f"::error::{title}.{name}: {type(e).__name__}: {e}", flush=True)
     print(f"\n通过 {total} 项，失败 {len(failed)} 项")
     if failed:
         print("失败项：" + ", ".join(failed))
