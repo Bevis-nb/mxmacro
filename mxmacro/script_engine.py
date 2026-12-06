@@ -835,7 +835,6 @@ class ScriptRunner(threading.Thread):
         self.on_error = on_error
 
     def run(self):
-        self.interp.stop_event.clear()
         try:
             self.interp.run(self.source)
             if self.on_done:

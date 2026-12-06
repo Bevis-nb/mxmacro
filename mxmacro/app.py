@@ -13,8 +13,21 @@ from .engine import EngineUnavailable, MxEngine
 from .osd import Osd
 from .profiles import Paths, ProfileStore, WindowRule
 from .ui.main_window import MainWindow
-from .ui.theme import QSS
-from .window_watch import WindowWatcher
+from .ui.theme import qss_for
+from .tray import make_icon
+from .window_watch import WindowWatcher, foreground_info
+
+
+def _set_windows_taskbar_app_id():
+    """Keep MX Macro grouped under its own icon instead of python.exe on Windows."""
+    if sys.platform != "win32":
+        return
+    try:
+        ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID(
+            ctypes.c_wchar_p("Bevis.MXMacro")
+        )
+    except Exception:
+        pass
 
 
 def is_admin() -> bool:
@@ -57,13 +70,16 @@ class AppContext:
 
         self.watcher = WindowWatcher()
         self.watcher.set_rules([WindowRule.from_dict(r) for r in self.win.profile.window_rules])
+        self.win.window_rules_changed.connect(self.watcher.set_rules)
         self.watcher.profile_wanted.connect(self.switch_profile)
         self.watcher.foreground_changed.connect(self._on_foreground)
+        self._on_foreground(*foreground_info())
         self.watcher.start()
 
         # 主窗口切档案时同步托盘菜单 / 窗口规则 / OSD 提示
         self._orig_switch = self.win._switch_profile
         self.win._switch_profile = self._switch_from_ui
+        self.win.trigger.set_profile_hook(self.switch_profile)
         self.win.tray = self.tray
 
         self._sync_all()
@@ -96,6 +112,7 @@ class AppContext:
         self._switch_from_ui(name)
 
     def _on_foreground(self, proc: str, title: str):
+        self.win.trigger.set_active_window(proc, title)
         self.tray.set_status(f"{self.win.profile.name} · {proc or '桌面'}")
 
     def _sync_all(self):
@@ -105,15 +122,21 @@ class AppContext:
 
 
 def main():
+    _set_windows_taskbar_app_id()
     app = QApplication(sys.argv)
     app.setApplicationName("MX Macro")
     app.setOrganizationName("MXMacro")
+    app.setWindowIcon(make_icon())
     app.setQuitOnLastWindowClosed(False)     # 关窗后留在托盘
-    app.setStyleSheet(QSS)
-    app.setFont(QFont("Microsoft YaHei UI", 9))
 
     paths = Paths()
     store = ProfileStore(paths)
+    saved_settings = store.load_settings()
+    theme = saved_settings.get("theme", "light") if isinstance(saved_settings, dict) else "light"
+    theme = str(theme).casefold()
+    theme = theme if theme in {"light", "dark"} else "light"
+    app.setStyleSheet(qss_for(theme))
+    app.setFont(QFont("Microsoft YaHei UI", 9))
 
     # ---------- 引擎 ----------
     try:

@@ -50,6 +50,14 @@ def test_send_combo():
     assert calls[0][1][0] == 0x11 and calls[2][1][0] == ord("A")
 
 
+def test_script_keyboard_commands_support_all_letters():
+    source = "\n".join(f"key {letter.lower()}" for letter in "ABCDEFGHIJKLMNOPQRSTUVWXYZ")
+    calls = run(source)
+    assert calls == [
+        ("key_press", (ord(letter), 1), {}) for letter in "ABCDEFGHIJKLMNOPQRSTUVWXYZ"
+    ]
+
+
 def test_mouse_commands():
     calls = run("move 10 -5\nmoveTo 300 400\nwheel -2")
     assert calls[0] == ("move_r", (10, -5), {})
@@ -107,6 +115,19 @@ def test_runner_thread():
     r.start()
     assert done.wait(3), "脚本线程没有结束"
     assert not errs, errs
+
+
+def test_runner_stop_is_not_lost_before_thread_initializes():
+    import threading
+    done = threading.Event()
+    e = FakeEngine()
+    runner = ScriptRunner(e, "click left", on_done=done.set)
+    runner.stop()
+    runner.start()
+    assert done.wait(3), "已停止的脚本线程没有结束"
+    runner.join(timeout=1)
+    assert not runner.is_alive()
+    assert not any(name == "click" for name, _, _ in e.calls)
 
 
 if __name__ == "__main__":

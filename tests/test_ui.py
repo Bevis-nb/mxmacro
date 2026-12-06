@@ -1,18 +1,27 @@
 """界面层测试：真正构建主窗口并走一遍录制→保存→编辑→绑定→设置流程。"""
+import datetime
 import os
 import shutil
 import sys
 import tempfile
+from unittest.mock import patch
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-from PySide6.QtWidgets import QApplication  # noqa: E402
+from PySide6.QtCore import Qt  # noqa: E402
+from PySide6.QtTest import QTest  # noqa: E402
+from PySide6.QtWidgets import (QApplication, QGroupBox, QHeaderView, QPlainTextEdit,
+                               QScrollArea, QSpinBox, QTabWidget,
+                               QTableWidgetItem)  # noqa: E402
 
-from mxmacro.engine import (BTN_LEFT, EV_MOUSE_DOWN, EV_MOUSE_MOVE,  # noqa: E402
-                            EV_MOUSE_UP, FLAG_ABSOLUTE, MxEvent)
-from mxmacro.profiles import Paths, ProfileStore  # noqa: E402
+from mxmacro.engine import (BTN_LEFT, BTN_RIGHT, BTN_X1, CH_LOGITECH, CH_SENDINPUT,
+                            EV_MOUSE_DOWN, EV_MOUSE_MOVE, EV_MOUSE_UP, EV_SLEEP,
+                            FLAG_ABSOLUTE, MxEvent)  # noqa: E402
+from mxmacro.profiles import Paths, Profile, ProfileStore  # noqa: E402
+from mxmacro.trigger import ActionType, Gesture  # noqa: E402
 from mxmacro.ui.main_window import MainWindow  # noqa: E402
+from mxmacro.ui.theme import qss_for, title_bar_qss_for  # noqa: E402
 
 from tests.fake_engine import FakeEngine  # noqa: E402
 
@@ -47,30 +56,355 @@ def sample_events():
 
 def test_window_builds():
     win, _, tmp = make_window()
-    assert win.tabs.count() == 7
+    assert win.tabs.count() == 4
+    assert [win.tabs.tabText(i) for i in range(4)] == ["首页", "宏编程", "设置", "关于"]
+    assert win.mouse_diagram is not None
+    assert not win.windowIcon().isNull()
+    assert not QApplication.instance().windowIcon().isNull()
+    assert not win.program_editor_dialog.windowIcon().isNull()
+    assert win.testAttribute(Qt.WA_TranslucentBackground)
+    assert win.centralWidget().layout().getContentsMargins() == (0, 0, 0, 0)
+    style = qss_for("light")
+    shell_rule = style.split("QWidget#AppShell {", 1)[1].split("}", 1)[0]
+    workspace_rule = style.split("QWidget#Workspace {", 1)[1].split("}", 1)[0]
+    status_rule = style.split("QWidget#StatusBar {", 1)[1].split("}", 1)[0]
+    title_rule = title_bar_qss_for("light").split("QWidget#TitleBar {", 1)[1].split("}", 1)[0]
+    assert "qlineargradient" not in shell_rule
+    assert "background: transparent" in shell_rule
+    assert "border-radius: 22px" in workspace_rule
+    assert "border-bottom-left-radius: 22px" in status_rule
+    assert "border-top-left-radius: 22px" in title_rule
+    win.close()
+    shutil.rmtree(tmp, ignore_errors=True)
+
+
+def test_settings_are_one_scrolling_page_with_four_sections():
+    win, _, tmp = make_window()
+    settings_page = win.tabs.widget(2)
+    assert settings_page.findChild(QScrollArea) is not None
+    titles = {box.title() for box in settings_page.findChildren(QGroupBox)}
+    assert "🖱 使用的驱动" in titles
+    assert "🎯 X / Y 轴移动速度" in titles
+    assert "⚡ 性能" in titles
+    assert "📝 运行日志" in titles
+    assert not settings_page.findChild(QTabWidget)
+    win.close()
+    shutil.rmtree(tmp, ignore_errors=True)
+
+
+def test_program_detail_exposes_press_release_click_and_window_scope():
+    win, _, tmp = make_window()
+    labels = [win.detail_gesture.itemText(i) for i in range(win.detail_gesture.count())]
+    assert labels == ["按下", "抬起", "点击"]
+    assert win.detail_scope.itemText(0) == "所有窗口"
+    assert win.detail_scope.itemText(1) == "指定窗口"
+    win.close()
+    shutil.rmtree(tmp, ignore_errors=True)
+
+
+def test_home_mouse_diagram_tracks_unbound_physical_buttons():
+    win, _, tmp = make_window()
+    win.trigger.set_enabled(False)
+    down = MxEvent(); down.type = EV_MOUSE_DOWN; down.a = BTN_RIGHT
+    up = MxEvent(); up.type = EV_MOUSE_UP; up.a = BTN_RIGHT
+    win.trigger._handle(down, now=1.0)
+    assert win.mouse_diagram.is_pressed(BTN_RIGHT)
+    assert "右键" in win.home_mouse_status.text()
+    win.trigger._handle(up, now=1.1)
+    assert not win.mouse_diagram.is_pressed(BTN_RIGHT)
+    assert win.home_mouse_status.text() == "等待物理鼠标输入"
+    win.close()
+    shutil.rmtree(tmp, ignore_errors=True)
+
+
+def test_flow_program_example_binds_to_mouse_side_button_1():
+    win, eng, tmp = make_window()
+    win.create_program("click_chain", "flow")
+    win.spin_loops.setValue(2)
+    win.spin_speed.setValue(1.25)
+    assert win.save_macro()
+    win.spin_loops.setValue(1)
+    win.spin_speed.setValue(1.0)
+    win.load_macro("click_chain")
+    assert win.spin_loops.value() == 2
+    assert abs(win.spin_speed.value() - 1.25) < 1e-6
+    program = win.store.load_program(win.profile.name, "click_chain")
+    assert program["mode"] == "flow"
+    assert [(event.type, event.a) for event in program["events"]] == [
+        (EV_MOUSE_DOWN, BTN_LEFT), (EV_MOUSE_UP, BTN_LEFT),
+        (EV_MOUSE_DOWN, BTN_RIGHT), (EV_SLEEP, 100000),
+        (EV_MOUSE_UP, BTN_RIGHT),
+    ]
+    binding = next(b for b in win.trigger.bindings if b.macro == "click_chain")
+    assert binding.key == -BTN_X1
+    assert binding.action == ActionType.PLAY_MACRO
+    assert binding.enabled and win.chk_program_enabled.isChecked()
+
+    win.chk_program_enabled.setChecked(False)
+    win.load_macro("click_chain")
+    assert not win.chk_program_enabled.isChecked()
+    assert not next(b for b in win.trigger.bindings if b.macro == "click_chain").enabled
+    win.chk_program_enabled.setChecked(True)
+
+    win.trigger._handle(MxEvent.from_dict({"type": EV_MOUSE_DOWN, "a": BTN_X1}), now=2.0)
+    win.trigger._handle(MxEvent.from_dict({"type": EV_MOUSE_UP, "a": BTN_X1}), now=2.05)
+    assert any(name == "play" for name, _, _ in eng.calls)
+    assert [(event.type, event.a) for event in eng._macro] == [
+        (EV_MOUSE_DOWN, BTN_LEFT), (EV_MOUSE_UP, BTN_LEFT),
+        (EV_MOUSE_DOWN, BTN_RIGHT), (EV_SLEEP, 100000),
+        (EV_MOUSE_UP, BTN_RIGHT),
+    ]
+    win.close()
+    shutil.rmtree(tmp, ignore_errors=True)
+
+
+def test_new_program_mode_is_decided_when_editor_is_saved():
+    win, _, tmp = make_window()
+    win._prepare_program_editor("save_as_flow")
+    assert win.current_macro == ""
+    assert not any(b.macro == "save_as_flow" or b.param == "save_as_flow"
+                   for b in win.trigger.bindings)
+
+    win.macro_mode_tabs.setCurrentIndex(2)
+    assert win.save_macro()
+    program = win.store.load_program(win.profile.name, "save_as_flow")
+    assert program["mode"] == "flow"
+    assert win.current_macro == "save_as_flow"
+    win.close()
+    shutil.rmtree(tmp, ignore_errors=True)
+
+
+def test_macro_page_removes_duplicate_trigger_rules_view():
+    win, _, tmp = make_window()
+    assert not hasattr(win, "macro_detail_tabs")
+    assert not hasattr(win, "btn_show_advanced_rules")
+    assert win.detail_hotkey is not None
+    assert win.detail_gesture is not None
+    assert win.detail_scope is not None
+    assert not hasattr(win, "detail_swallow")
+    assert not hasattr(win, "chk_program_swallow")
+    assert [win.nav_buttons[i].toolTip() for i in range(4)] == ["首页", "宏编程", "设置", "关于"]
+    win.close()
+    shutil.rmtree(tmp, ignore_errors=True)
+
+
+def test_program_editor_pauses_running_jobs_and_restores_trigger_state():
+    win, eng, tmp = make_window()
+    eng.calls.clear()
+    assert win._pause_other_programs_for_editor()
+    assert not win.trigger.enabled
+    operations = {call[0] for call in eng.calls}
+    assert {"stop_play", "rapidfire_stop", "release_all"} <= operations
+    win._resume_program_triggers_after_editor()
+    assert win.trigger.enabled
+    assert win.btn_resume.text() == "暂停宏"
+
+    win.trigger.set_enabled(False)
+    assert win._pause_other_programs_for_editor()
+    win._resume_program_triggers_after_editor()
+    assert not win.trigger.enabled
+    assert win.btn_resume.text() == "恢复宏"
+    win.close()
+    shutil.rmtree(tmp, ignore_errors=True)
+
+
+def test_script_program_persists_editable_source_and_trigger():
+    win, _, tmp = make_window()
+    win.create_program("script_one", "script")
+    source = "down left\nup left\nsleep 100\n"
+    win.edit_program_script.setPlainText(source)
+    assert win.save_macro()
+    program = win.store.load_program(win.profile.name, "script_one")
+    assert program["mode"] == "script"
+    assert program["source"] == source
+    binding = next(b for b in win.trigger.bindings if b.param == "script_one")
+    assert binding.key == -BTN_X1
+    assert binding.action == ActionType.RUN_SCRIPT
+    assert not binding.swallow
+    win.close()
+    shutil.rmtree(tmp, ignore_errors=True)
+
+
+def test_script_editor_wraps_and_persists_long_lines_without_truncation():
+    win, _, tmp = make_window()
+    win._prepare_program_editor("long_script")
+    source = "# " + ("long_token_" * 100) + "\nkey z\n"
+    win.edit_program_script.setPlainText(source)
+    assert win.edit_program_script.lineWrapMode() == QPlainTextEdit.LineWrapMode.WidgetWidth
+    assert win.edit_program_script.toPlainText() == source
+    assert win.save_macro()
+    assert win.store.load_program(win.profile.name, "long_script")["source"] == source
+    win.close()
+    shutil.rmtree(tmp, ignore_errors=True)
+
+
+def test_script_can_retry_when_profile_write_fails_after_program_was_saved():
+    win, _, tmp = make_window()
+    win._prepare_program_editor("retry_script")
+    source = "key z\n"
+    win.edit_program_script.setPlainText(source)
+    save_profile = win.store.save
+    attempts = 0
+
+    def fail_first_profile_write(profile):
+        nonlocal attempts
+        attempts += 1
+        if attempts == 1:
+            raise OSError("profile directory is read-only")
+        return save_profile(profile)
+
+    win.store.save = fail_first_profile_write
+    with patch("mxmacro.ui.main_window.QMessageBox") as message_box:
+        assert not win.save_macro()
+    assert message_box.warning.called
+    assert win.store.load_program(win.profile.name, "retry_script")["source"] == source
+    assert win.current_macro == "retry_script"
+
+    win.store.save = save_profile
+    assert win.save_macro()
+    assert win.store.load_program(win.profile.name, "retry_script")["source"] == source
+    win.close()
+    shutil.rmtree(tmp, ignore_errors=True)
+
+
+def test_flow_key_target_list_contains_every_letter():
+    win, _, tmp = make_window()
+    win._add_flow_step({"action": "key_press", "target": "A", "delay_ms": 0})
+    row = win.table_flow.rowCount() - 1
+    target_box = win.table_flow.cellWidget(row, 2)
+    assert win.table_flow.rowHeight(row) >= 40
+    assert all(win.table_flow.cellWidget(row, column).minimumHeight() >= 32
+               for column in (1, 2, 3))
+    assert all(target_box.findText(letter) >= 0 for letter in "ABCDEFGHIJKLMNOPQRSTUVWXYZ")
+    target_box.setCurrentText("Z")
+    assert win._flow_steps_from_table()[row]["target"] == "Z"
+    win.close()
+    shutil.rmtree(tmp, ignore_errors=True)
+
+
+def test_flow_columns_fit_content_and_long_parameter_does_not_resize_dialog():
+    win, _, tmp = make_window()
+    table = win.table_flow
+    header = table.horizontalHeader()
+    assert all(
+        header.sectionResizeMode(column) == QHeaderView.Interactive
+        for column in range(4)
+    )
+    assert not header.stretchLastSection()
+
+    win._add_flow_step({"action": "move", "target": "10,-5", "delay_ms": 0})
+    short_width = table.columnWidth(2)
+    other_widths = {column: table.columnWidth(column) for column in (0, 1, 3)}
+    dialog_size = win.program_editor_dialog.size()
+
+    long_target = "12345678901234567890,-98765432109876543210"
+    win._add_flow_step({"action": "move", "target": long_target, "delay_ms": 0})
+    QApplication.processEvents()
+    long_box = table.cellWidget(1, 2)
+    assert table.columnWidth(2) > short_width
+    assert table.columnWidth(2) >= (
+        long_box.lineEdit().fontMetrics().horizontalAdvance(long_target) + 52
+    )
+    assert {column: table.columnWidth(column) for column in (0, 1, 3)} == other_widths
+    assert win.program_editor_dialog.size() == dialog_size
+
+    long_box.setCurrentText("10,-5")
+    QApplication.processEvents()
+    assert table.columnWidth(2) == short_width
+    win.close()
+    shutil.rmtree(tmp, ignore_errors=True)
+
+
+def test_flow_delay_range_is_editable_and_legacy_delay_stays_fixed():
+    win, _, tmp = make_window()
+    win._add_flow_step({
+        "action": "delay", "delay_min_ms": 20, "delay_max_ms": 45,
+    })
+    row = 0
+    delay_min, delay_max = win._flow_delay_boxes(row)
+    assert isinstance(delay_min, QSpinBox)
+    assert isinstance(delay_max, QSpinBox)
+    assert (delay_min.value(), delay_max.value()) == (20, 45)
+    assert delay_max.minimum() == 20
+    assert delay_min.maximum() == 600000
+
+    delay_min.setValue(60)
+    assert delay_max.value() == 60
+    delay_max.setValue(80)
+    assert delay_max.minimum() == 60
+    assert win._flow_steps_from_table()[row]["delay_min_ms"] == 60
+    assert win._flow_steps_from_table()[row]["delay_max_ms"] == 80
+
+    win._add_flow_step({"action": "delay", "delay_ms": 100})
+    fixed_min, fixed_max = win._flow_delay_boxes(1)
+    assert (fixed_min.value(), fixed_max.value()) == (100, 100)
+    win.close()
+    shutil.rmtree(tmp, ignore_errors=True)
+
+
+def test_program_detail_saves_press_gesture_enabled_state_and_window_scope():
+    win, _, tmp = make_window()
+    win.create_program("press_scope", "script")
+    win.detail_hotkey.set_value(-BTN_X1)
+    win.detail_gesture.setCurrentIndex(win.detail_gesture.findData(Gesture.PRESS))
+    win.detail_enabled.setChecked(False)
+    win.detail_scope.setCurrentIndex(1)
+    win.detail_window_process.setText("game.exe")
+    assert win._save_program_detail()
+
+    binding = next(b for b in win.trigger.bindings if b.param == "press_scope")
+    assert binding.key == -BTN_X1
+    assert binding.gesture.value == "press"
+    assert not binding.enabled
+    assert binding.window_process == "game.exe"
+    assert binding.window_title == ""
+    win.close()
+    shutil.rmtree(tmp, ignore_errors=True)
+
+
+def test_program_rename_moves_storage_and_trigger():
+    win, _, tmp = make_window()
+    win.create_program("old_name", "script")
+    win.edit_program_script.setPlainText("click left\n")
+    assert win.save_macro()
+
+    win.edit_macro_name.setText("new_name")
+    assert win.save_macro()
+    assert win.store.load_program(win.profile.name, "old_name") is None
+    program = win.store.load_program(win.profile.name, "new_name")
+    assert program["source"] == "click left\n"
+    assert win.store.list_macros(win.profile.name) == ["new_name"]
+    binding = next(b for b in win.trigger.bindings if b.param == "new_name")
+    assert binding.action == ActionType.RUN_SCRIPT
+    assert not any(b.param == "old_name" for b in win.trigger.bindings)
     win.close()
     shutil.rmtree(tmp, ignore_errors=True)
 
 
 def test_record_preview_and_save():
     win, eng, tmp = make_window()
+    win.create_program("spray_ak", "record")
     eng._rec = sample_events()
     win._fill_preview()
+    win.macro_events = list(win.recorded_events)
     assert win.table_rec.rowCount() == 46
 
-    win.edit_macro_name.setText("spray_ak")
     win.save_macro()
     # 压缩：40 条移动里 1px 间隔的会被合并
     assert 0 < len(win.macro_events) < 46
     assert win.list_macros.count() == 1
+    stored = win.store.load_program(win.profile.name, "spray_ak")
+    assert stored["mode"] == "record"
     win.close()
     shutil.rmtree(tmp, ignore_errors=True)
 
 
 def test_editor_timeline_edit():
     win, eng, tmp = make_window()
+    win.create_program("m1", "record")
     eng._rec = sample_events()
-    win.edit_macro_name.setText("m1")
+    win._fill_preview()
+    win.macro_events = list(win.recorded_events)
     win.save_macro()
     win.load_macro("m1")
     assert win.table_edit.rowCount() == len(win.macro_events)
@@ -89,17 +423,21 @@ def test_editor_timeline_edit():
     shutil.rmtree(tmp, ignore_errors=True)
 
 
-def test_binding_save_and_reload():
-    win, eng, tmp = make_window()
-    win._new_binding()
-    win.hk_box.set_value(0x05)
-    win._apply_binding()
-    assert len(win.trigger.bindings) == 1
-    assert win.trigger.bindings[0].key == 0x05
+def test_program_trigger_settings_survive_profile_reload():
+    win, _, tmp = make_window()
+    win.create_program("saved_trigger", "script")
+    win.detail_hotkey.set_value(-BTN_X1)
+    win.detail_gesture.setCurrentIndex(win.detail_gesture.findData(Gesture.PRESS))
+    win.detail_scope.setCurrentIndex(1)
+    win.detail_window_process.setText("game.exe")
+    assert win._save_program_detail()
 
-    win.store.save(win.profile)
-    again = win.store.load(win.profile.name)
-    assert len(again.bindings) == 1
+    win._load_profile_into_ui()
+    win.load_macro("saved_trigger")
+    assert win.detail_hotkey.value == -BTN_X1
+    assert win.detail_gesture.currentData() == Gesture.PRESS
+    assert win.detail_scope.currentData() is True
+    assert win.detail_window_process.text() == "game.exe"
     win.close()
     shutil.rmtree(tmp, ignore_errors=True)
 
@@ -111,6 +449,141 @@ def test_settings_applied():
     win._apply_engine_settings()
     assert win.profile.poll_ms == 8
     assert abs(win.profile.speed_mult_x - 1.5) < 1e-6
+    assert win.perf_text.text() == "轮询间隔 8 ms"
+    win.close()
+    shutil.rmtree(tmp, ignore_errors=True)
+
+
+def test_settings_persist_profile_and_global_engine_options():
+    win, eng, tmp = make_window()
+    win.spin_poll.setValue(9)
+    win.sld_mult_x.setValue(1.4)
+    win.sld_mult_y.setValue(1.8)
+    win.spin_rd_min.setValue(120)
+    win.spin_rd_max.setValue(240)
+    win.spin_yjs_port.setValue(12)
+    win.chk_block_self.setChecked(False)
+    win.chk_prio.setChecked(False)
+    win.close()
+
+    profile = win.store.load("default")
+    settings = win.store.load_settings()
+    assert profile.poll_ms == 9
+    assert abs(profile.speed_mult_x - 1.4) < 1e-6
+    assert abs(profile.speed_mult_y - 1.8) < 1e-6
+    assert profile.random_delay_min_us == 120
+    assert profile.random_delay_max_us == 240
+    assert settings["yjs_port"] == 12
+    assert settings["block_injected"] is False
+    assert settings["timer_priority"] is False
+    assert eng.get_config().yjs_port == 12
+    assert eng.get_config().block_injected == 0
+    assert eng.get_config().timer_priority == 0
+    shutil.rmtree(tmp, ignore_errors=True)
+
+
+def test_theme_toggle_persists_light_dark_choice():
+    win, _, tmp = make_window()
+    assert win.theme_mode == "light"
+    assert win.log_view._theme == "light"
+    assert win.mouse_diagram._theme == "light"
+    win._toggle_theme()
+    assert win.theme_mode == "dark"
+    assert win.log_view._theme == "dark"
+    assert win.mouse_diagram._theme == "dark"
+    assert win.store.load_settings()["theme"] == "dark"
+    win._toggle_theme()
+    assert win.theme_mode == "light"
+    assert win.log_view._theme == "light"
+    assert win.mouse_diagram._theme == "light"
+    win.close()
+    shutil.rmtree(tmp, ignore_errors=True)
+
+
+def test_settings_loads_legacy_string_booleans_and_clamps_port():
+    tmp = tempfile.mkdtemp(prefix="mxm_test_")
+    paths = Paths(tmp)
+    store = ProfileStore(paths)
+    store.save_settings({
+        "profile": "default", "block_injected": "false",
+        "timer_priority": "0", "yjs_port": 500,
+    })
+    eng = FakeEngine()
+    win = MainWindow(eng, store, paths)
+    assert not win.chk_block_self.isChecked()
+    assert not win.chk_prio.isChecked()
+    assert win.spin_yjs_port.value() == 126
+    assert eng.get_config().block_injected == 0
+    assert eng.get_config().timer_priority == 0
+    win.close()
+    shutil.rmtree(tmp, ignore_errors=True)
+
+
+def test_performance_metrics_format_us_and_ms_without_poll_placeholder_reset():
+    win, eng, tmp = make_window()
+    stats = eng.get_stats()
+    stats["inject_avg_us"] = 1500
+    stats["inject_max_us"] = 750
+    eng.get_stats = lambda: stats
+    win._refresh_status()
+    assert win.perf_inject_avg.text() == "1.50 ms"
+    assert win.perf_inject_max.text() == "750.0 µs"
+    win.perf_text.setText("轮询间隔 4 ms")
+    win._refresh_recording()
+    assert win.perf_text.text() == "轮询间隔 4 ms"
+    win.close()
+    shutil.rmtree(tmp, ignore_errors=True)
+
+
+def test_driver_simulation_uses_selected_channel_and_restores_cursor():
+    win, eng, tmp = make_window()
+    positions = iter([(100, 100), (120, 100), (100, 100)])
+    win._cursor_position = lambda: next(positions)
+    index = win.combo_channel.findData(CH_SENDINPUT)
+    win.combo_channel.setCurrentIndex(index)
+
+    win.btn_test_move.click()
+    assert not win.btn_test_move.isEnabled()
+    QTest.qWait(400)
+
+    assert ("move_r", (20, 0), {}) in eng.calls
+    assert ("move_to", (100, 100), {}) in eng.calls
+    assert "驱动测试通过" in win.log_view.toPlainText()
+    assert win.btn_test_move.isEnabled()
+    win.close()
+    shutil.rmtree(tmp, ignore_errors=True)
+
+
+def test_driver_simulation_uses_selected_hardware_channel():
+    win, eng, tmp = make_window()
+    selected_channels = []
+    positions = iter([(100, 100), (120, 100), (100, 100)])
+    win._cursor_position = lambda: next(positions)
+    eng.set_channel = lambda channel: selected_channels.append(channel) or channel
+    eng.channel_available = lambda channel: True
+    index = win.combo_channel.findData(CH_LOGITECH)
+    win.combo_channel.setCurrentIndex(index)
+
+    win.btn_test_move.click()
+    QTest.qWait(400)
+
+    assert selected_channels[-1] == CH_LOGITECH
+    assert ("move_r", (20, 0), {}) in eng.calls
+    assert "罗技驱动" in win.log_view.toPlainText()
+    assert "驱动测试通过" in win.log_view.toPlainText()
+    win.close()
+    shutil.rmtree(tmp, ignore_errors=True)
+
+
+def test_driver_simulation_does_not_report_fallback_as_success():
+    win, eng, tmp = make_window()
+    index = win.combo_channel.findData(CH_LOGITECH)
+    win.combo_channel.setCurrentIndex(index)
+
+    win.btn_test_move.click()
+
+    assert not any(name == "move_r" for name, _, _ in eng.calls)
+    assert "未移动鼠标" in win.log_view.toPlainText()
     win.close()
     shutil.rmtree(tmp, ignore_errors=True)
 
@@ -118,10 +591,32 @@ def test_settings_applied():
 def test_window_rules():
     win, eng, tmp = make_window()
     win._add_window_rule()
-    win.table_win.setItem(0, 0, __import__("PySide6.QtWidgets", fromlist=["QTableWidgetItem"])
-                          .QTableWidgetItem("cs2.exe"))
+    win.table_win.setItem(0, 0, QTableWidgetItem("cs2.exe"))
     win._save_window_rules()
     assert win.profile.window_rules[0]["process"] == "cs2.exe"
+    assert win.profile.window_rules[0]["profile"] == "default"
+    win.close()
+    shutil.rmtree(tmp, ignore_errors=True)
+
+
+def test_empty_window_rule_is_ignored_instead_of_matching_every_window():
+    win, _, tmp = make_window()
+    win._add_window_rule()
+    flags = win.table_win.item(0, 3).flags()
+    assert flags & Qt.ItemIsUserCheckable
+    win._save_window_rules()
+    assert win.profile.window_rules == []
+    win.close()
+    shutil.rmtree(tmp, ignore_errors=True)
+
+
+def test_cancelled_window_rule_edits_are_not_committed_on_profile_switch():
+    win, _, tmp = make_window()
+    win._add_window_rule()
+    win.table_win.item(0, 0).setText("game.exe")
+    win.store.save(Profile(name="Other"))
+    win._switch_profile("Other")
+    assert win.store.load("default").window_rules == []
     win.close()
     shutil.rmtree(tmp, ignore_errors=True)
 
@@ -142,6 +637,26 @@ def test_log_and_status():
     assert "hello" in win.log_view.toPlainText()
     win._refresh_status()
     assert "引擎" in win.lbl_engine.text()
+    win.close()
+    shutil.rmtree(tmp, ignore_errors=True)
+
+
+def test_log_filter_and_daily_file_output():
+    win, _, tmp = make_window()
+    win.log("info entry", 1)
+    win.log("error entry", 0)
+    log_file = os.path.join(win.log_directory, f"mxmacro-{datetime.date.today():%Y-%m-%d}.log")
+    with open(log_file, "r", encoding="utf-8") as stream:
+        contents = stream.read()
+    assert "info entry" in contents and "error entry" in contents
+
+    win.combo_log_level.setCurrentIndex(win.combo_log_level.findData(0))
+    visible = win.log_view.toPlainText()
+    assert "error entry" in visible and "info entry" not in visible
+    win.log_view.clear()
+    assert win.log_view.toPlainText() == ""
+    with open(log_file, "r", encoding="utf-8") as stream:
+        assert stream.read() == ""
     win.close()
     shutil.rmtree(tmp, ignore_errors=True)
 
