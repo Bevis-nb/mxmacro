@@ -50,6 +50,14 @@ def test_send_combo():
     assert calls[0][1][0] == 0x11 and calls[2][1][0] == ord("A")
 
 
+def test_script_keyboard_commands_support_all_letters():
+    source = "\n".join(f"key {letter.lower()}" for letter in "ABCDEFGHIJKLMNOPQRSTUVWXYZ")
+    calls = run(source)
+    assert calls == [
+        ("key_press", (ord(letter), 1), {}) for letter in "ABCDEFGHIJKLMNOPQRSTUVWXYZ"
+    ]
+
+
 def test_mouse_commands():
     calls = run("move 10 -5\nmoveTo 300 400\nwheel -2")
     assert calls[0] == ("move_r", (10, -5), {})

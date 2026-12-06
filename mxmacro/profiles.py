@@ -234,8 +234,13 @@ class ProfileStore:
             engine.macro_set(events)
             engine.macro_save(mxm)
         elif os.path.exists(mxm):
-            # 避免同名程序从宏切换为脚本 / 空流程后误播旧二进制内容。
-            os.remove(mxm)
+            # 清理同名程序切换到脚本 / 空流程后遗留的二进制副本。
+            # JSON 中的 mode 是运行时判断依据，旧副本不会被脚本执行路径读取；
+            # 因此清理被占用或只读文件失败时，不应让已写入的脚本 JSON 保存失败。
+            try:
+                os.remove(mxm)
+            except OSError:
+                pass
 
         if mode == "flow":
             duration_us = sum(

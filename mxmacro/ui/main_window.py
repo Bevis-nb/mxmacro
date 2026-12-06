@@ -7,7 +7,7 @@ import sys
 import time
 
 from PySide6.QtCore import Qt, QTimer, Signal, QSize, QUrl
-from PySide6.QtGui import QAction, QColor, QCursor, QDesktopServices, QFont, QIcon, QKeySequence, QShortcut
+from PySide6.QtGui import QCursor, QDesktopServices, QKeySequence, QShortcut, QTextOption
 from PySide6.QtWidgets import (
     QApplication, QCheckBox, QComboBox, QDialog, QDoubleSpinBox,
     QFileDialog, QFrame, QGridLayout, QGroupBox, QHBoxLayout,
@@ -22,7 +22,7 @@ from ..engine import (
     EV_KEY_DOWN, EV_KEY_UP, EV_MOUSE_DOWN, EV_MOUSE_MOVE, EV_MOUSE_UP,
     EV_MOUSE_WHEEL, EV_SLEEP, MxEvent, EngineError, EngineUnavailable,
 )
-from ..keys import describe, vk_name
+from ..keys import LETTER_KEYS, describe, vk_name
 from ..profiles import Paths, Profile, ProfileStore, MacroInfo, WindowRule
 from ..script_engine import ScriptRunner, check_syntax
 from ..programs import (
@@ -58,18 +58,6 @@ GESTURE_ITEMS = [
     ("按住开始", Gesture.HOLD_START),
     ("长按松开", Gesture.HOLD_RELEASE),
 ]
-
-ACTION_ITEMS = [
-    ("播放宏（N 次）", ActionType.PLAY_MACRO),
-    ("循环播放（开关式）", ActionType.TOGGLE_MACRO),
-    ("启动连发", ActionType.RAPID_FIRE),
-    ("发送组合键", ActionType.SEND_KEYS),
-    ("切换配置档案", ActionType.SWITCH_PROFILE),
-    ("启用/暂停宏总开关", ActionType.ENGINE_TOGGLE),
-    ("运行脚本函数", ActionType.RUN_SCRIPT),
-    ("仅提示", ActionType.TELL_USER),
-]
-
 
 def _bounded_int(value, default, minimum, maximum):
     try:
@@ -206,35 +194,74 @@ class MainWindow(QMainWindow):
     # ==================================================================== UI
     def _build_ui(self):
         root = QWidget()
+        root.setObjectName("AppShell")
         self.setCentralWidget(root)
         outer = QVBoxLayout(root)
-        outer.setContentsMargins(0, 0, 0, 0)
+        outer.setContentsMargins(28, 24, 28, 24)
         outer.setSpacing(0)
 
-        self.title_bar = TitleBar(self, "MX Macro", "动作工作室 · 鼠标自动化控制台")
+        workspace = QWidget()
+        workspace.setObjectName("Workspace")
+        workspace_layout = QVBoxLayout(workspace)
+        workspace_layout.setContentsMargins(0, 0, 0, 0)
+        workspace_layout.setSpacing(0)
+
+        self.title_bar = TitleBar(workspace, "MX Macro", "动作工作室 · 鼠标自动化控制台")
         self.title_bar.minimize_clicked.connect(self.showMinimized)
         self.title_bar.maximize_clicked.connect(self._toggle_max)
         self.title_bar.close_clicked.connect(self.close)
         self.title_bar.theme_clicked.connect(self._toggle_theme)
-        outer.addWidget(self.title_bar)
+        workspace_layout.addWidget(self.title_bar)
+
+        body = QWidget()
+        body.setObjectName("WorkspaceBody")
+        body_layout = QHBoxLayout(body)
+        body_layout.setContentsMargins(0, 0, 0, 0)
+        body_layout.setSpacing(0)
 
         self.tabs = QTabWidget()
+        self.tabs.setObjectName("MainTabs")
         self.tabs.setDocumentMode(True)
         self.tabs.addTab(self._build_home_page(), "首页")
         self.tabs.addTab(self._build_macro_page(), "宏编程")
-
         self.tabs.addTab(self._build_settings_page(), "设置")
         self.tabs.addTab(self._build_about_page(), "关于")
-        outer.addWidget(self.tabs, 1)
-        self._build_program_editor_dialog()
-        self._build_window_rules_dialog()
+        self.tabs.tabBar().hide()
+        self.tabs.currentChanged.connect(self._on_main_page_changed)
 
-        # 状态栏
+        body_layout.addWidget(self._build_navigation_rail())
+
+        page_host = QWidget()
+        page_host.setObjectName("MainContent")
+        page_layout = QVBoxLayout(page_host)
+        page_layout.setContentsMargins(22, 18, 22, 18)
+        page_layout.setSpacing(12)
+
+        page_header = QHBoxLayout()
+        page_header.setSpacing(12)
+        title_block = QVBoxLayout()
+        title_block.setSpacing(3)
+        self.lbl_page_title = QLabel()
+        self.lbl_page_title.setObjectName("PageTitle")
+        title_block.addWidget(self.lbl_page_title)
+        self.lbl_page_subtitle = QLabel()
+        self.lbl_page_subtitle.setObjectName("PageSubtitle")
+        title_block.addWidget(self.lbl_page_subtitle)
+        page_header.addLayout(title_block, 1)
+        self.lbl_profile_badge = QLabel(f"◉  {self.profile.name}")
+        self.lbl_profile_badge.setObjectName("Badge")
+        self.lbl_profile_badge.setToolTip("当前配置档案")
+        page_header.addWidget(self.lbl_profile_badge, 0, Qt.AlignVCenter)
+        page_layout.addLayout(page_header)
+        page_layout.addWidget(self.tabs, 1)
+        body_layout.addWidget(page_host, 1)
+        workspace_layout.addWidget(body, 1)
+
         bar = QWidget()
-        bar.setFixedHeight(30)
+        bar.setFixedHeight(34)
         bar.setObjectName("StatusBar")
         bl = QHBoxLayout(bar)
-        bl.setContentsMargins(12, 0, 8, 0)
+        bl.setContentsMargins(16, 0, 12, 0)
         bl.setSpacing(10)
         self.dot = StatusDot()
         bl.addWidget(self.dot)
@@ -247,7 +274,12 @@ class MainWindow(QMainWindow):
         bl.addWidget(self.perf_text)
         grip = QSizeGrip(bar)
         bl.addWidget(grip, 0, Qt.AlignRight)
-        outer.addWidget(bar)
+        workspace_layout.addWidget(bar)
+        outer.addWidget(workspace, 1)
+
+        self._on_main_page_changed(self.tabs.currentIndex())
+        self._build_program_editor_dialog()
+        self._build_window_rules_dialog()
 
         QShortcut(QKeySequence("F5"), self, activated=self.start_record)
         QShortcut(QKeySequence("F6"), self, activated=self.stop_record)
@@ -255,20 +287,77 @@ class MainWindow(QMainWindow):
         QShortcut(QKeySequence("F8"), self, activated=self.stop_play)
         QShortcut(QKeySequence("Ctrl+S"), self, activated=self.save_macro)
 
+    def _build_navigation_rail(self):
+        rail = QWidget()
+        rail.setObjectName("NavRail")
+        rail.setFixedWidth(68)
+        layout = QVBoxLayout(rail)
+        layout.setContentsMargins(10, 16, 10, 14)
+        layout.setSpacing(10)
+
+        logo = QLabel("MX")
+        logo.setObjectName("NavLogo")
+        logo.setAlignment(Qt.AlignCenter)
+        logo.setFixedSize(44, 44)
+        layout.addWidget(logo, 0, Qt.AlignHCenter)
+        layout.addSpacing(12)
+
+        self.nav_buttons = []
+        nav_items = (("⌂", "首页"), ("▤", "宏编程"), ("⚙", "设置"), ("ⓘ", "关于"))
+        for index, (icon, label) in enumerate(nav_items):
+            button = QPushButton(icon)
+            button.setObjectName("NavButton")
+            button.setCheckable(True)
+            button.setFixedSize(44, 44)
+            button.setToolTip(label)
+            button.clicked.connect(
+                lambda _checked=False, page=index: self._set_main_page(page)
+            )
+            layout.addWidget(button, 0, Qt.AlignHCenter)
+            self.nav_buttons.append(button)
+        layout.addStretch(1)
+        return rail
+
+    def _set_main_page(self, index):
+        self.tabs.setCurrentIndex(index)
+
+    def _on_main_page_changed(self, index):
+        page_info = (
+            ("设备概览", "实时查看鼠标输入与宏运行状态"),
+            ("宏编程", "管理程序、编辑脚本并配置触发范围"),
+            ("设置中心", "集中调整驱动、速度、性能与日志"),
+            ("项目简介", "为重复性鼠标与键盘操作提供自动化工具"),
+        )
+        if 0 <= index < len(page_info):
+            title, subtitle = page_info[index]
+            self.lbl_page_title.setText(title)
+            self.lbl_page_subtitle.setText(subtitle)
+        for page, button in enumerate(self.nav_buttons):
+            button.setChecked(page == index)
+
     def _build_home_page(self):
         page = QWidget()
         outer = QVBoxLayout(page)
         outer.setContentsMargins(16, 12, 16, 14)
         outer.setSpacing(10)
 
-        heading = QHBoxLayout()
-        title = QLabel("设备概览")
+        hero = QFrame()
+        hero.setObjectName("HomeHero")
+        heading = QHBoxLayout(hero)
+        heading.setContentsMargins(18, 14, 18, 14)
+        heading.setSpacing(12)
+        intro = QVBoxLayout()
+        intro.setSpacing(3)
+        eyebrow = QLabel("LIVE DEVICE MONITOR")
+        eyebrow.setObjectName("Eyebrow")
+        intro.addWidget(eyebrow)
+        title = QLabel("实时鼠标状态")
         title.setObjectName("HomeTitle")
-        heading.addWidget(title)
-        heading.addStretch(1)
-        self.lbl_home_hint = QLabel("亮起区域表示当前按下的物理按键")
+        intro.addWidget(title)
+        self.lbl_home_hint = QLabel("按键按下时同步高亮；宏触发独立运行")
         self.lbl_home_hint.setObjectName("Hint")
-        heading.addWidget(self.lbl_home_hint)
+        intro.addWidget(self.lbl_home_hint)
+        heading.addLayout(intro, 1)
         self.monitor_dot = StatusDot()
         self.monitor_dot.set_color(OK)
         heading.addWidget(self.monitor_dot)
@@ -280,7 +369,7 @@ class MainWindow(QMainWindow):
         self.btn_monitor_toggle.setToolTip("仅暂停首页按键可视化；不会暂停已配置的宏触发。")
         self.btn_monitor_toggle.clicked.connect(self._toggle_mouse_monitor)
         heading.addWidget(self.btn_monitor_toggle)
-        outer.addLayout(heading)
+        outer.addWidget(hero)
 
         content = QHBoxLayout()
         content.setSpacing(12)
@@ -321,6 +410,7 @@ class MainWindow(QMainWindow):
         layout.setSpacing(10)
 
         library = QGroupBox("程序库")
+        library.setObjectName("ProgramLibrary")
         library.setMinimumWidth(220)
         library.setMaximumWidth(285)
         lib_layout = QVBoxLayout(library)
@@ -361,10 +451,8 @@ class MainWindow(QMainWindow):
         lib_layout.addLayout(row)
         layout.addWidget(library)
 
-        self.macro_detail_tabs = QTabWidget()
-        self.macro_detail_tabs.addTab(self._build_program_overview_page(), "程序详情")
-        self.macro_detail_tabs.addTab(self._build_binding_page(), "全部触发规则")
-        layout.addWidget(self.macro_detail_tabs, 1)
+        self.program_overview = self._build_program_overview_page()
+        layout.addWidget(self.program_overview, 1)
         return page
 
     def _build_program_overview_page(self):
@@ -488,9 +576,6 @@ class MainWindow(QMainWindow):
         self.btn_run_selected_program = QPushButton("运行 / 播放")
         self.btn_run_selected_program.clicked.connect(self._run_selected_program)
         actions.addWidget(self.btn_run_selected_program)
-        self.btn_show_advanced_rules = QPushButton("全部触发规则")
-        self.btn_show_advanced_rules.clicked.connect(lambda: self.macro_detail_tabs.setCurrentIndex(1))
-        actions.addWidget(self.btn_show_advanced_rules)
         actions.addStretch(1)
         layout.addLayout(actions)
         layout.addStretch(1)
@@ -588,16 +673,26 @@ class MainWindow(QMainWindow):
 
     def _build_script_mode_page(self):
         page = QWidget()
-        layout = QHBoxLayout(page)
+        layout = QVBoxLayout(page)
         layout.setContentsMargins(8, 8, 8, 8)
         layout.setSpacing(10)
 
+        splitter = QSplitter(Qt.Horizontal)
+        splitter.setObjectName("ScriptEditorSplitter")
+        splitter.setChildrenCollapsible(False)
+        splitter.setHandleWidth(8)
+
         editor = QWidget()
+        editor.setMinimumWidth(420)
         editor_layout = QVBoxLayout(editor)
         editor_layout.setContentsMargins(0, 0, 0, 0)
         self.edit_program_script = QPlainTextEdit()
         self.edit_program_script.setPlaceholderText(
             "使用 MX Macro 脚本 API 编写动作，例如：down left、up left、sleep 100"
+        )
+        self.edit_program_script.setLineWrapMode(QPlainTextEdit.LineWrapMode.WidgetWidth)
+        self.edit_program_script.setWordWrapMode(
+            QTextOption.WrapMode.WrapAtWordBoundaryOrAnywhere
         )
         self.edit_program_script.setStyleSheet(
             "background:#080F1C; border:1px solid #1E3A5F; border-radius:8px;"
@@ -618,14 +713,16 @@ class MainWindow(QMainWindow):
         self.lbl_syntax.setObjectName("Hint")
         row.addWidget(self.lbl_syntax, 1)
         editor_layout.addLayout(row)
-        layout.addWidget(editor, 2)
+        splitter.addWidget(editor)
 
         help_box = QGroupBox("MX Macro 脚本 API")
-        help_box.setMinimumWidth(280)
+        help_box.setMinimumWidth(240)
         help_box.setMaximumWidth(360)
         help_layout = QVBoxLayout(help_box)
         help_text = QPlainTextEdit()
         help_text.setReadOnly(True)
+        help_text.setLineWrapMode(QPlainTextEdit.LineWrapMode.WidgetWidth)
+        help_text.setWordWrapMode(QTextOption.WrapMode.WrapAtWordBoundaryOrAnywhere)
         help_text.setStyleSheet(
             "background:#0B1220; border:none; font-family:Consolas,monospace;"
             "font-size:11px; color:#94A3B8;"
@@ -638,7 +735,7 @@ class MainWindow(QMainWindow):
             "down left          # 按下\n"
             "up left            # 抬起\n"
             "wheel 1            # 滚轮\n\n"
-            "# 键盘与组合键\n"
+            "# 键盘与组合键（A–Z 字母大小写均可）\n"
             "key a\n"
             "keydown shift\n"
             "keyup shift\n"
@@ -655,7 +752,11 @@ class MainWindow(QMainWindow):
             "down left\nup left\ndown right\nsleep 100\nup right"
         )
         help_layout.addWidget(help_text, 1)
-        layout.addWidget(help_box)
+        splitter.addWidget(help_box)
+        splitter.setStretchFactor(0, 3)
+        splitter.setStretchFactor(1, 1)
+        splitter.setSizes([720, 320])
+        layout.addWidget(splitter, 1)
         return page
 
     def _build_record_mode_page(self):
@@ -887,6 +988,8 @@ class MainWindow(QMainWindow):
         self.title_bar.set_theme(self.theme_mode)
         if self.log_view is not None:
             self.log_view.set_theme(self.theme_mode)
+        if hasattr(self, "mouse_diagram"):
+            self.mouse_diagram.set_theme(self.theme_mode)
 
     def _toggle_theme(self):
         self.theme_mode = "dark" if self.theme_mode == "light" else "light"
@@ -1122,138 +1225,6 @@ class MainWindow(QMainWindow):
         return page
 
     # ---------------------------------------------------------------- 绑定页
-    def _build_binding_page(self):
-        page = QWidget()
-        lay = QHBoxLayout(page)
-        lay.setContentsMargins(10, 10, 10, 10)
-        lay.setSpacing(10)
-
-        # 左：列表
-        left = QWidget()
-        ll = QVBoxLayout(left)
-        ll.setContentsMargins(0, 0, 0, 0)
-        self.table_bind = QTableWidget(0, 7)
-        self.table_bind.setHorizontalHeaderLabels(
-            ["状态", "触发键", "手势", "动作", "程序 / 参数", "适用窗口", "编辑"]
-        )
-        self.table_bind.verticalHeader().setVisible(False)
-        self.table_bind.setAlternatingRowColors(True)
-        self.table_bind.setSelectionBehavior(QAbstractItemView.SelectRows)
-        bind_header = self.table_bind.horizontalHeader()
-        bind_header.setSectionResizeMode(0, QHeaderView.ResizeToContents)
-        bind_header.setSectionResizeMode(1, QHeaderView.ResizeToContents)
-        bind_header.setSectionResizeMode(2, QHeaderView.ResizeToContents)
-        bind_header.setSectionResizeMode(3, QHeaderView.ResizeToContents)
-        bind_header.setSectionResizeMode(4, QHeaderView.Stretch)
-        bind_header.setSectionResizeMode(5, QHeaderView.Stretch)
-        bind_header.setSectionResizeMode(6, QHeaderView.ResizeToContents)
-        self.table_bind.itemSelectionChanged.connect(self._on_binding_selected)
-        self.table_bind.cellClicked.connect(self._on_binding_cell_clicked)
-        ll.addWidget(self.table_bind, 1)
-
-        brow = QHBoxLayout()
-        b_add = QPushButton("＋ 新增绑定")
-        b_add.clicked.connect(self._new_binding)
-        brow.addWidget(b_add)
-        b_del = QPushButton("－ 删除")
-        b_del.setObjectName("Danger")
-        b_del.clicked.connect(self._del_binding)
-        brow.addWidget(b_del)
-        b_tog = QPushButton("启用/禁用")
-        b_tog.clicked.connect(self._toggle_binding)
-        brow.addWidget(b_tog)
-        brow.addStretch(1)
-        ll.addLayout(brow)
-        lay.addWidget(left, 3)
-
-        # 右：编辑面板
-        right = QGroupBox("绑定详情")
-        right.setFixedWidth(360)
-        rl = QVBoxLayout(right)
-        rl.setContentsMargins(12, 10, 12, 12)
-        rl.setSpacing(8)
-
-        rl.addWidget(QLabel("触发按键"))
-        self.hk_box = HotkeyBox()
-        rl.addWidget(self.hk_box)
-
-        rl.addWidget(QLabel("触发手势"))
-        self.combo_gesture = QComboBox()
-        for text, g in GESTURE_ITEMS:
-            self.combo_gesture.addItem(text, g)
-        self.combo_gesture.currentIndexChanged.connect(self._binding_field_changed)
-        rl.addWidget(self.combo_gesture)
-
-        rl.addWidget(QLabel("执行动作"))
-        self.combo_action = QComboBox()
-        for text, a in ACTION_ITEMS:
-            self.combo_action.addItem(text, a)
-        self.combo_action.currentIndexChanged.connect(self._binding_field_changed)
-        rl.addWidget(self.combo_action)
-
-        rl.addWidget(QLabel("目标程序"))
-        self.combo_bind_macro = QComboBox()
-        self.combo_bind_macro.currentTextChanged.connect(self._binding_field_changed)
-        rl.addWidget(self.combo_bind_macro)
-
-        window_group = QGroupBox("适用窗口 · 留空表示所有窗口")
-        window_layout = QVBoxLayout(window_group)
-        window_layout.setContentsMargins(10, 10, 10, 10)
-        self.edit_bind_window_process = QLineEdit()
-        self.edit_bind_window_process.setPlaceholderText("进程名，例如 game.exe")
-        self.edit_bind_window_process.editingFinished.connect(self._binding_field_changed)
-        window_layout.addWidget(self.edit_bind_window_process)
-        self.edit_bind_window_title = QLineEdit()
-        self.edit_bind_window_title.setPlaceholderText("标题关键字（可选）")
-        self.edit_bind_window_title.editingFinished.connect(self._binding_field_changed)
-        window_layout.addWidget(self.edit_bind_window_title)
-        self.btn_capture_bind_window = QPushButton("2 秒后抓取目标窗口")
-        self.btn_capture_bind_window.setToolTip("点击后切换到目标应用；两秒后自动读取其进程名和窗口标题。")
-        self.btn_capture_bind_window.setEnabled(False)
-        self.btn_capture_bind_window.clicked.connect(self._capture_binding_window)
-        window_layout.addWidget(self.btn_capture_bind_window)
-        rl.addWidget(window_group)
-
-        rl.addWidget(QLabel("参数（组合键 / 脚本函数 / 档案名）"))
-        self.edit_bind_param = QLineEdit()
-        self.edit_bind_param.setPlaceholderText("例如 ctrl+shift+a")
-        self.edit_bind_param.editingFinished.connect(self._binding_field_changed)
-        rl.addWidget(self.edit_bind_param)
-
-        self.sld_bind_hold = LabeledSlider("长按阈值", 50, 1500, 350, 1.0, " ms", 0)
-        self.sld_bind_hold.valueChanged.connect(self._binding_field_changed)
-        rl.addWidget(self.sld_bind_hold)
-        self.sld_bind_turbo = LabeledSlider("连发间隔", 10, 500, 40, 1.0, " ms", 0)
-        self.sld_bind_turbo.valueChanged.connect(self._binding_field_changed)
-        rl.addWidget(self.sld_bind_turbo)
-
-        self.chk_bind_swallow = QCheckBox("屏蔽原按键（不漏进游戏）")
-        self.chk_bind_swallow.setChecked(True)
-        self.chk_bind_swallow.stateChanged.connect(self._binding_field_changed)
-        rl.addWidget(self.chk_bind_swallow)
-
-        self.chk_bind_enabled = QCheckBox("启用该绑定")
-        self.chk_bind_enabled.setChecked(True)
-        self.chk_bind_enabled.stateChanged.connect(self._binding_field_changed)
-        rl.addWidget(self.chk_bind_enabled)
-
-        b_apply = QPushButton("应用并保存")
-        b_apply.setObjectName("Primary")
-        b_apply.clicked.connect(lambda: self._apply_binding(refresh=True))
-        rl.addWidget(b_apply)
-        rl.addStretch(1)
-        right_scroll = QScrollArea()
-        right_scroll.setWidgetResizable(True)
-        right_scroll.setFrameShape(QFrame.NoFrame)
-        right_scroll.setFixedWidth(380)
-        right_scroll.setWidget(right)
-        lay.addWidget(right_scroll)
-
-        self._editing_binding = -1
-        self._loading_binding = False
-        return page
-
-    # ---------------------------------------------------------------- 设置与监控
     def _build_settings_page(self):
         page = QWidget()
         outer = QVBoxLayout(page)
@@ -1267,10 +1238,10 @@ class MainWindow(QMainWindow):
         layout.setContentsMargins(18, 16, 18, 20)
         layout.setSpacing(14)
 
-        heading = QLabel("设置中心")
+        heading = QLabel("运行参数")
         heading.setObjectName("SettingsHeading")
         layout.addWidget(heading)
-        intro = QLabel("驱动、移动速度、性能和运行日志集中在此页。")
+        intro = QLabel("调整后会即时应用；档案参数随当前配置自动保存。")
         intro.setObjectName("Hint")
         intro.setWordWrap(True)
         layout.addWidget(intro)
@@ -1817,7 +1788,6 @@ class MainWindow(QMainWindow):
         if self.btn_rec_stop.isEnabled():
             return
         self.tabs.setCurrentIndex(1)
-        self.macro_detail_tabs.setCurrentIndex(0)
         self.macro_mode_tabs.setCurrentIndex(1)
         try:
             self.engine.block_suspend(True)
@@ -1925,7 +1895,10 @@ class MainWindow(QMainWindow):
 
         target_box = QComboBox()
         target_box.setEditable(True)
-        target_box.addItems(["左键", "右键", "中键", "侧键1", "侧键2", "A", "Shift", "Ctrl", "Space"])
+        target_box.addItems([
+            "左键", "右键", "中键", "侧键1", "侧键2", *LETTER_KEYS,
+            "Shift", "Ctrl", "Alt", "Space",
+        ])
         target_box.setCurrentText(str(step.get("target", "左键")))
         self.table_flow.setCellWidget(row, 2, target_box)
 
@@ -2298,7 +2271,6 @@ class MainWindow(QMainWindow):
         self.chk_program_swallow.setChecked(True)
         self.chk_program_enabled.setChecked(True)
         self._loading_program = False
-        self.macro_detail_tabs.setCurrentIndex(0)
         self._update_program_summary()
 
     def _restore_program_after_editor_cancel(self, previous_name):
@@ -2396,7 +2368,9 @@ class MainWindow(QMainWindow):
             return False
         old_name = self.current_macro
         if name != old_name and name in self._all_program_names():
-            self.log(f"程序名称「{name}」已存在，未保存。", 2)
+            message = f"程序名称「{name}」已存在，请使用其他名称。"
+            self.log(message, 2)
+            QMessageBox.warning(self, "名称重复", message)
             return False
         was_legacy = self.current_program_legacy
         mode = self._current_mode_from_tabs()
@@ -2416,11 +2390,28 @@ class MainWindow(QMainWindow):
             self.log(f"流程保存失败：{e}", 0)
             return False
 
-        info = self.store.save_program(
-            self.profile.name, name, mode=mode, events=events, source=source,
-            flow_steps=flow_steps, loop=self.spin_loops.value(),
-            speed=self.spin_speed.value(), engine=self.engine,
-        )
+        try:
+            info = self.store.save_program(
+                self.profile.name, name, mode=mode, events=events, source=source,
+                flow_steps=flow_steps, loop=self.spin_loops.value(),
+                speed=self.spin_speed.value(), engine=self.engine,
+            )
+        except Exception as error:
+            message = f"无法保存程序「{name}」：{error}"
+            self.log(message, 0)
+            QMessageBox.warning(self, "保存失败", message)
+            return False
+
+        # The program JSON is the source of truth. Mark it as the current item
+        # before saving profile metadata so a retry can resume if that second
+        # write fails, instead of being rejected as a duplicate new name.
+        self.current_macro = name
+        self.current_program_mode = mode
+        self.current_program_legacy = False
+        self.macro_events = list(events)
+        if mode == "record":
+            self.recorded_events = list(events)
+
         if old_name and old_name != name:
             try:
                 if was_legacy:
@@ -2452,14 +2443,17 @@ class MainWindow(QMainWindow):
                     binding.macro = name
                     binding.param = ""
         self.profile.macros[name] = info.to_dict()
-        self.store.save(self.profile)
-        self.current_macro = name
-        self.current_program_mode = mode
-        self.current_program_legacy = False
-        self.macro_events = list(events)
-        if mode == "record":
-            self.recorded_events = list(events)
-        self._sync_program_binding()
+        try:
+            self.store.save(self.profile)
+            self._sync_program_binding()
+        except Exception as error:
+            message = (
+                f"程序内容已保存，但配置档案或触发设置未能保存：{error}。"
+                "请检查保存目录权限后重试。"
+            )
+            self.log(message, 0)
+            QMessageBox.warning(self, "部分保存", message)
+            return False
         self._refresh_macro_list(select_name=name)
         self._fill_editor_table()
         self._load_program_detail_fields()
@@ -2523,7 +2517,6 @@ class MainWindow(QMainWindow):
             self.chk_program_enabled.setChecked(True)
         self._set_program_playback_settings(program, binding)
         self._loading_program = False
-        self.macro_detail_tabs.setCurrentIndex(0)
         self._update_program_summary()
         self._load_program_detail_fields()
         if events:
@@ -2846,81 +2839,10 @@ class MainWindow(QMainWindow):
         self.log(f"压缩：{n0} → {len(self.macro_events)} 步", 3)
 
     # ==================================================================== 绑定
-    def _populate_binding_row(self, row, binding):
-        status = QTableWidgetItem("开🟢" if binding.enabled else "关🔴")
-        status.setTextAlignment(Qt.AlignCenter)
-        status.setToolTip("点击此状态可切换启用 / 禁用")
-        status.setForeground(QColor(OK if binding.enabled else ERR))
-        status.setFlags(status.flags() & ~Qt.ItemIsEditable)
-        self.table_bind.setItem(row, 0, status)
-
-        key_name = (BTN_NAMES.get(-binding.key, f"0x{-binding.key:X}")
-                    if is_mouse_binding(binding.key) else vk_name(binding.key))
-        gesture = dict((g.value, t) for t, g in GESTURE_ITEMS).get(
-            binding.gesture.value, binding.gesture.value
-        )
-        action = dict((a.value, t) for t, a in ACTION_ITEMS).get(
-            binding.action.value, binding.action.value
-        )
-        values = (
-            key_name, gesture, action, binding.macro or binding.param,
-            self._binding_window_label(binding),
-        )
-        for column, value in enumerate(values, start=1):
-            item = QTableWidgetItem(value)
-            item.setToolTip(value)
-            item.setFlags(item.flags() & ~Qt.ItemIsEditable)
-            if not binding.enabled:
-                item.setForeground(QColor("#65758B"))
-            self.table_bind.setItem(row, column, item)
-
-        if self.table_bind.cellWidget(row, 6) is None:
-            edit = QPushButton("编辑")
-            edit.setObjectName("Small")
-            edit.clicked.connect(lambda _=False, index=row: self._edit_binding_program(index))
-            self.table_bind.setCellWidget(row, 6, edit)
-
     def _refresh_bindings(self):
-        selected_row = self.table_bind.currentRow()
-        if selected_row < 0:
-            selected_row = self._editing_binding
-        self.table_bind.setRowCount(0)
-        for row, binding in enumerate(self.trigger.bindings):
-            self.table_bind.insertRow(row)
-            self._populate_binding_row(row, binding)
-        if 0 <= selected_row < len(self.trigger.bindings):
-            self.table_bind.setCurrentCell(selected_row, 0)
-            self._on_binding_selected()
-        else:
-            self._editing_binding = -1
+        """Refresh program cards after a program trigger rule is saved."""
         if hasattr(self, "list_macros"):
             self._refresh_macro_list()
-        else:
-            self._refresh_macro_combo()
-
-    def _on_binding_cell_clicked(self, row, column):
-        if column == 0:
-            self.table_bind.selectRow(row)
-            self._toggle_binding(row)
-
-    def _edit_binding_program(self, row):
-        if not (0 <= row < len(self.trigger.bindings)):
-            return
-        self.table_bind.setCurrentCell(row, 0)
-        self._on_binding_selected()
-        binding = self.trigger.bindings[row]
-        if binding.action in (ActionType.PLAY_MACRO, ActionType.TOGGLE_MACRO):
-            name = binding.macro
-        elif binding.action == ActionType.RUN_SCRIPT:
-            name = binding.param
-        else:
-            name = ""
-        if name:
-            self._open_program_editor(name)
-        else:
-            self.table_bind.selectRow(row)
-            self.macro_detail_tabs.setCurrentIndex(1)
-            self.log("这条规则不关联程序，可在右侧绑定详情中编辑。", 2)
 
     def _all_program_names(self):
         names = list(self.store.list_macros(self.profile.name))
@@ -2936,96 +2858,6 @@ class MainWindow(QMainWindow):
                 names.append(filename)
         return names
 
-    def _refresh_macro_combo(self):
-        cur = self.combo_bind_macro.currentText()
-        self.combo_bind_macro.blockSignals(True)
-        self.combo_bind_macro.clear()
-        self.combo_bind_macro.addItem("")
-        for name in self._all_program_names():
-            self.combo_bind_macro.addItem(name)
-        if cur:
-            self.combo_bind_macro.setCurrentText(cur)
-        self.combo_bind_macro.blockSignals(False)
-
-    def _new_binding(self):
-        names = self._all_program_names()
-        b = Binding(key=0x05, gesture=Gesture.TAP, action=ActionType.PLAY_MACRO,
-                    macro=names[0] if names else "", swallow=True)
-        self.trigger.bindings.append(b)
-        self._refresh_bindings()
-        self.table_bind.selectRow(len(self.trigger.bindings) - 1)
-        self.hk_box.set_value(b.key)
-
-    def _del_binding(self):
-        row = self.table_bind.currentRow()
-        if row < 0:
-            return
-        self.trigger.remove_binding(row)
-        self._save_bindings()
-        self._refresh_bindings()
-
-    def _toggle_binding(self, row=None):
-        row = self.table_bind.currentRow() if row is None else int(row)
-        if row < 0 or row >= len(self.trigger.bindings):
-            return
-        b = self.trigger.bindings[row]
-        b.enabled = not b.enabled
-        self._save_bindings()
-        self._refresh_bindings()
-        self.table_bind.setCurrentCell(row, 0)
-        self._on_binding_selected()
-
-    def _on_binding_selected(self):
-        row = self.table_bind.currentRow()
-        if row < 0 or row >= len(self.trigger.bindings):
-            self._editing_binding = -1
-            self.btn_capture_bind_window.setEnabled(False)
-            return
-        self._editing_binding = row
-        self.btn_capture_bind_window.setEnabled(True)
-        b = self.trigger.bindings[row]
-        self._loading_binding = True
-        self.hk_box.set_value(b.key)
-        for i in range(self.combo_gesture.count()):
-            if self.combo_gesture.itemData(i) == b.gesture:
-                self.combo_gesture.setCurrentIndex(i)
-                break
-        for i in range(self.combo_action.count()):
-            if self.combo_action.itemData(i) == b.action:
-                self.combo_action.setCurrentIndex(i)
-                break
-        self.combo_bind_macro.setCurrentText(b.macro or "")
-        self.edit_bind_param.setText(b.param)
-        self.edit_bind_window_process.setText(b.window_process)
-        self.edit_bind_window_title.setText(b.window_title)
-        self.sld_bind_hold.setValue(b.hold_ms)
-        self.sld_bind_turbo.setValue(b.turbo_ms)
-        self.chk_bind_swallow.setChecked(b.swallow)
-        self.chk_bind_enabled.setChecked(b.enabled)
-        self._loading_binding = False
-
-    def _capture_binding_window(self):
-        self.btn_capture_bind_window.setEnabled(False)
-        self.btn_capture_bind_window.setText("请切换到目标窗口…")
-        QTimer.singleShot(2000, self._finish_capture_binding_window)
-
-    def _finish_capture_binding_window(self):
-        self.btn_capture_bind_window.setEnabled(True)
-        self.btn_capture_bind_window.setText("2 秒后抓取目标窗口")
-        try:
-            from ..window_watch import foreground_info
-            process, title = foreground_info()
-        except Exception as e:
-            self.log(f"读取前台窗口失败：{e}", 0)
-            return
-        if self._is_own_foreground(process, title):
-            self.log("尚未切换到目标应用；请再次点击，然后在两秒内切换窗口。", 2)
-            return
-        self.edit_bind_window_process.setText(process)
-        self.edit_bind_window_title.setText(title)
-        self._apply_binding(refresh=True)
-        self.log(f"触发规则已限定到 {process or '未知进程'} · {title}", 3)
-
     @staticmethod
     def _is_own_foreground(process, title):
         own_process = os.path.basename(sys.executable).casefold()
@@ -3034,41 +2866,6 @@ class MainWindow(QMainWindow):
                                     and str(process or "").casefold() == own_process)
         return (packaged_process_matches
                 or str(title or "").casefold().startswith("mx macro"))
-
-    def _binding_field_changed(self, *args):
-        if self._loading_binding:
-            return
-        row = self._editing_binding
-        self._apply_binding(refresh=False)
-        if 0 <= row < len(self.trigger.bindings):
-            self._populate_binding_row(row, self.trigger.bindings[row])
-
-    def _apply_binding(self, refresh=True):
-        row = self._editing_binding
-        if not (0 <= row < len(self.trigger.bindings)):
-            return False
-        b = self.trigger.bindings[row]
-        b.key = self.hk_box.value or b.key
-        from ..trigger import as_action, as_gesture
-        b.gesture = as_gesture(self.combo_gesture.currentData())
-        b.action = as_action(self.combo_action.currentData())
-        target = self.combo_bind_macro.currentText()
-        b.macro = target if b.action in (ActionType.PLAY_MACRO, ActionType.TOGGLE_MACRO) else ""
-        b.param = self.edit_bind_param.text().strip()
-        if b.action == ActionType.RUN_SCRIPT and not b.param:
-            b.param = target
-        b.hold_ms = int(self.sld_bind_hold.value())
-        b.turbo_ms = int(self.sld_bind_turbo.value())
-        b.window_process = self.edit_bind_window_process.text().strip()
-        b.window_title = self.edit_bind_window_title.text().strip()
-        b.swallow = self.chk_bind_swallow.isChecked()
-        b.enabled = self.chk_bind_enabled.isChecked()
-        self._save_bindings()
-        self._update_program_summary()
-        if refresh:
-            self._refresh_bindings()
-            self.log("绑定已保存", 3)
-        return True
 
     def _save_bindings(self):
         self.profile.bindings = [b.to_dict() for b in self.trigger.bindings]
@@ -3330,7 +3127,6 @@ class MainWindow(QMainWindow):
             self.list_macros.setCurrentItem(selected_item)
         self.list_macros.blockSignals(False)
         self._filter_program_list(self.search_program.text())
-        self._refresh_macro_combo()
 
     def _filter_program_list(self, text):
         if not hasattr(self, "list_macros"):
@@ -3377,6 +3173,8 @@ class MainWindow(QMainWindow):
     def _load_profile_into_ui(self):
         self._normalize_profile_values()
         self.app_settings["profile"] = self.profile.name
+        if hasattr(self, "lbl_profile_badge"):
+            self.lbl_profile_badge.setText(f"◉  {self.profile.name}")
         self.current_macro = ""
         self.current_program_mode = "script"
         self.current_program_legacy = False
@@ -3428,9 +3226,6 @@ class MainWindow(QMainWindow):
         self._apply_engine_settings()
 
         self.trigger.bindings = [Binding.from_dict(d) for d in self.profile.bindings]
-        self._editing_binding = -1
-        self.table_bind.clearSelection()
-        self.table_bind.setCurrentCell(-1, -1)
         self.trigger.set_bindings(self.trigger.bindings)
         self._refresh_bindings()
 

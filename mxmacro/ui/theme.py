@@ -1,19 +1,19 @@
 """MX Macro 的浅色 / 深色主题令牌与 Qt 样式表。"""
 
 LIGHT = {
-    "BG": "#F5F7FA",
-    "BG_ALT": "#F9FAFB",
+    "BG": "#F5F7FC",
+    "BG_ALT": "#F8F9FC",
     "PANEL": "#FFFFFF",
-    "PANEL_HI": "#EFF4FA",
-    "BORDER": "#E1E7EF",
-    "BORDER_HI": "#C5D1DF",
-    "TEXT": "#1F2937",
-    "TEXT_DIM": "#667085",
-    "ACCENT": "#3B82F6",
-    "ACCENT_2": "#7357D9",
-    "OK": "#0F9F6E",
-    "WARN": "#C47A13",
-    "ERR": "#D14343",
+    "PANEL_HI": "#F0F2FA",
+    "BORDER": "#E7EAF2",
+    "BORDER_HI": "#D3D9E7",
+    "TEXT": "#22243A",
+    "TEXT_DIM": "#7C8296",
+    "ACCENT": "#6338D2",
+    "ACCENT_2": "#268FE1",
+    "OK": "#138A65",
+    "WARN": "#B97816",
+    "ERR": "#CC4658",
 }
 
 DARK = {
@@ -25,8 +25,8 @@ DARK = {
     "BORDER_HI": "#536174",
     "TEXT": "#E5E7EB",
     "TEXT_DIM": "#A3AFBF",
-    "ACCENT": "#69A7FF",
-    "ACCENT_2": "#AA95FF",
+    "ACCENT": "#9A83FF",
+    "ACCENT_2": "#55B3F4",
     "OK": "#45D6A0",
     "WARN": "#F3BA55",
     "ERR": "#FF7D86",
@@ -53,6 +53,7 @@ def palette_for(mode="light"):
 
 
 def qss_for(mode="light"):
+    mode = "dark" if str(mode).casefold() == "dark" else "light"
     c = palette_for(mode)
     return f"""
 QWidget {{
@@ -61,13 +62,48 @@ QWidget {{
     font-family: "Microsoft YaHei UI", "Segoe UI", sans-serif;
     font-size: 12px;
 }}
-QMainWindow, QDialog {{ background: {c['BG']}; }}
-QDialog {{ border: 1px solid {c['BORDER']}; }}
+QMainWindow {{ background: transparent; }}
+QDialog {{ background: {c['BG']}; border: 1px solid {c['BORDER']}; }}
+QWidget#AppShell {{
+    background: qlineargradient(x1:0,y1:0,x2:1,y2:1,
+        stop:0 {('#55A8CB' if mode == 'light' else '#17283A')},
+        stop:0.48 {('#8CBAD4' if mode == 'light' else '#25344B')},
+        stop:1 {('#D4C5E9' if mode == 'light' else '#332D50')});
+}}
+QWidget#Workspace {{
+    background: {c['PANEL']}; border: 1px solid {c['BORDER']}; border-radius: 22px;
+}}
+QWidget#WorkspaceBody {{ background: {c['PANEL']}; }}
+QWidget#NavRail {{
+    background: {c['PANEL']}; border-right: 1px solid {c['BORDER']};
+}}
+QWidget#MainContent {{ background: {c['BG_ALT']}; }}
+QWidget#StatusBar {{
+    background: {c['PANEL']}; border-top: 1px solid {c['BORDER']};
+    border-bottom-left-radius: 22px; border-bottom-right-radius: 22px;
+}}
+QWidget#MainTabs {{ background: transparent; }}
+QTabWidget#MainTabs::pane {{ border: none; background: transparent; }}
+QLabel#NavLogo {{
+    background: qlineargradient(x1:0,y1:0,x2:1,y2:1, stop:0 {c['ACCENT']}, stop:1 {c['ACCENT_2']});
+    color: white; border-radius: 14px; font-size: 14px; font-weight: 900;
+}}
+QLabel#PageTitle {{ color: {c['TEXT']}; font-size: 21px; font-weight: 800; }}
+QLabel#PageSubtitle {{ color: {c['TEXT_DIM']}; font-size: 11px; }}
+QPushButton#NavButton {{
+    background: transparent; border: none; border-radius: 13px; color: {c['TEXT_DIM']};
+    padding: 0; font-size: 20px; font-weight: 700;
+}}
+QPushButton#NavButton:hover {{ background: {c['PANEL_HI']}; color: {c['ACCENT']}; }}
+QPushButton#NavButton:checked {{
+    background: qlineargradient(x1:0,y1:0,x2:1,y2:1, stop:0 {c['ACCENT']}, stop:1 {c['ACCENT_2']});
+    color: white;
+}}
 
 QGroupBox {{
     background: {c['PANEL']};
     border: 1px solid {c['BORDER']};
-    border-radius: 12px;
+    border-radius: 14px;
     margin-top: 18px;
     padding-top: 12px;
     font-weight: 700;
@@ -113,8 +149,22 @@ QLabel#EmptyState {{
 }}
 QLabel#Unsaved {{ color: {c['WARN']}; font-weight: 700; }}
 QFrame#ProgramHero {{
-    background: qlineargradient(x1:0,y1:0,x2:1,y2:1, stop:0 {c['PANEL_HI']}, stop:0.58 {c['BG_ALT']}, stop:1 {c['PANEL']});
+    background: qlineargradient(x1:0,y1:0,x2:1,y2:1,
+        stop:0 {('#EEE9FF' if mode == 'light' else '#2B3150')},
+        stop:0.58 {('#EAF4FF' if mode == 'light' else '#233348')},
+        stop:1 {c['PANEL']});
     border: 1px solid {c['BORDER_HI']}; border-radius: 16px;
+}}
+QGroupBox#ProgramLibrary {{
+    background: {c['PANEL_HI']}; border-color: {c['BORDER']}; border-radius: 16px;
+}}
+QGroupBox#ProgramLibrary::title {{ background: {c['PANEL_HI']}; }}
+QFrame#HomeHero {{
+    background: qlineargradient(x1:0,y1:0,x2:1,y2:0,
+        stop:0 {('#F0ECFF' if mode == 'light' else '#26324A')},
+        stop:0.56 {('#EDF5FF' if mode == 'light' else '#232E43')},
+        stop:1 {c['PANEL']});
+    border: 1px solid {c['BORDER']}; border-radius: 16px;
 }}
 QFrame#AboutHero {{
     background: qlineargradient(x1:0,y1:0,x2:1,y2:0, stop:0 {c['PANEL']}, stop:1 {c['PANEL_HI']});
@@ -127,8 +177,6 @@ QLabel#BrandMark {{
     background: {c['ACCENT']}; color: white; border-radius: 14px;
     font-size: 20px; font-weight: 800;
 }}
-QWidget#StatusBar {{ background: {c['PANEL']}; border-top: 1px solid {c['BORDER']}; }}
-
 QPushButton {{
     background: {c['PANEL']};
     border: 1px solid {c['BORDER_HI']};
@@ -141,8 +189,8 @@ QPushButton:hover {{ background: {c['PANEL_HI']}; border-color: {c['ACCENT']}; }
 QPushButton:pressed {{ background: {c['BG_ALT']}; }}
 QPushButton:disabled {{ color: {c['TEXT_DIM']}; border-color: {c['BORDER']}; background: {c['BG_ALT']}; }}
 QPushButton#Primary {{
-    background: {c['ACCENT']}; border: 1px solid {c['ACCENT']};
-    color: white; font-weight: 700;
+    background: qlineargradient(x1:0,y1:0,x2:1,y2:0, stop:0 {c['ACCENT']}, stop:1 {c['ACCENT_2']});
+    border: 1px solid {c['ACCENT']}; color: white; font-weight: 700;
 }}
 QPushButton#Primary:hover {{ background: {c['ACCENT_2']}; border-color: {c['ACCENT_2']}; color: white; }}
 QPushButton#Danger {{ border-color: #D69AA0; color: {c['ERR']}; background: {c['PANEL']}; }}
@@ -243,6 +291,7 @@ def title_bar_qss_for(mode="light"):
 QWidget#TitleBar {{
     background: qlineargradient(x1:0,y1:0,x2:1,y2:0, stop:0 {c['PANEL']}, stop:1 {c['PANEL_HI']});
     border-bottom: 1px solid {c['BORDER']};
+    border-top-left-radius: 22px; border-top-right-radius: 22px;
 }}
 QLabel#TitleText {{ color: {c['TEXT']}; font-size: 13px; font-weight: 800; }}
 QLabel#TitleVer {{ color: {c['TEXT_DIM']}; font-size: 10px; }}

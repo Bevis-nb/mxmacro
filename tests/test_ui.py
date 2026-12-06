@@ -4,20 +4,21 @@ import os
 import shutil
 import sys
 import tempfile
+from unittest.mock import patch
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from PySide6.QtCore import Qt  # noqa: E402
 from PySide6.QtTest import QTest  # noqa: E402
-from PySide6.QtWidgets import (QApplication, QGroupBox, QScrollArea, QTabWidget,
-                               QTableWidgetItem)  # noqa: E402
+from PySide6.QtWidgets import (QApplication, QGroupBox, QPlainTextEdit, QScrollArea,
+                               QTabWidget, QTableWidgetItem)  # noqa: E402
 
 from mxmacro.engine import (BTN_LEFT, BTN_RIGHT, BTN_X1, CH_LOGITECH, CH_SENDINPUT,
                             EV_MOUSE_DOWN, EV_MOUSE_MOVE, EV_MOUSE_UP, EV_SLEEP,
                             FLAG_ABSOLUTE, MxEvent)  # noqa: E402
 from mxmacro.profiles import Paths, Profile, ProfileStore  # noqa: E402
-from mxmacro.trigger import ActionType, Binding, Gesture  # noqa: E402
+from mxmacro.trigger import ActionType, Gesture  # noqa: E402
 from mxmacro.ui.main_window import MainWindow  # noqa: E402
 
 from tests.fake_engine import FakeEngine  # noqa: E402
@@ -156,20 +157,14 @@ def test_new_program_mode_is_decided_when_editor_is_saved():
     shutil.rmtree(tmp, ignore_errors=True)
 
 
-def test_binding_table_shows_enabled_state_and_window_scope():
+def test_macro_page_removes_duplicate_trigger_rules_view():
     win, _, tmp = make_window()
-    binding = Binding(
-        key=-BTN_X1, gesture=Gesture.TAP, action=ActionType.PLAY_MACRO,
-        macro="arena_macro", window_process="game.exe", window_title="Arena",
-    )
-    win.trigger.bindings = [binding]
-    win._refresh_bindings()
-    assert win.table_bind.columnCount() == 7
-    assert win.table_bind.item(0, 0).text() == "开🟢"
-    assert win.table_bind.item(0, 5).text() == "game.exe · Arena"
-    binding.enabled = False
-    win._refresh_bindings()
-    assert win.table_bind.item(0, 0).text() == "关🔴"
+    assert not hasattr(win, "macro_detail_tabs")
+    assert not hasattr(win, "btn_show_advanced_rules")
+    assert win.detail_hotkey is not None
+    assert win.detail_gesture is not None
+    assert win.detail_scope is not None
+    assert [win.nav_buttons[i].toolTip() for i in range(4)] == ["首页", "宏编程", "设置", "关于"]
     win.close()
     shutil.rmtree(tmp, ignore_errors=True)
 
@@ -186,6 +181,60 @@ def test_script_program_persists_editable_source_and_trigger():
     binding = next(b for b in win.trigger.bindings if b.param == "script_one")
     assert binding.key == -BTN_X1
     assert binding.action == ActionType.RUN_SCRIPT
+    win.close()
+    shutil.rmtree(tmp, ignore_errors=True)
+
+
+def test_script_editor_wraps_and_persists_long_lines_without_truncation():
+    win, _, tmp = make_window()
+    win._prepare_program_editor("long_script")
+    source = "# " + ("long_token_" * 100) + "\nkey z\n"
+    win.edit_program_script.setPlainText(source)
+    assert win.edit_program_script.lineWrapMode() == QPlainTextEdit.LineWrapMode.WidgetWidth
+    assert win.edit_program_script.toPlainText() == source
+    assert win.save_macro()
+    assert win.store.load_program(win.profile.name, "long_script")["source"] == source
+    win.close()
+    shutil.rmtree(tmp, ignore_errors=True)
+
+
+def test_script_can_retry_when_profile_write_fails_after_program_was_saved():
+    win, _, tmp = make_window()
+    win._prepare_program_editor("retry_script")
+    source = "key z\n"
+    win.edit_program_script.setPlainText(source)
+    save_profile = win.store.save
+    attempts = 0
+
+    def fail_first_profile_write(profile):
+        nonlocal attempts
+        attempts += 1
+        if attempts == 1:
+            raise OSError("profile directory is read-only")
+        return save_profile(profile)
+
+    win.store.save = fail_first_profile_write
+    with patch("mxmacro.ui.main_window.QMessageBox") as message_box:
+        assert not win.save_macro()
+    assert message_box.warning.called
+    assert win.store.load_program(win.profile.name, "retry_script")["source"] == source
+    assert win.current_macro == "retry_script"
+
+    win.store.save = save_profile
+    assert win.save_macro()
+    assert win.store.load_program(win.profile.name, "retry_script")["source"] == source
+    win.close()
+    shutil.rmtree(tmp, ignore_errors=True)
+
+
+def test_flow_key_target_list_contains_every_letter():
+    win, _, tmp = make_window()
+    win._add_flow_step({"action": "key_press", "target": "A", "delay_ms": 0})
+    row = win.table_flow.rowCount() - 1
+    target_box = win.table_flow.cellWidget(row, 2)
+    assert all(target_box.findText(letter) >= 0 for letter in "ABCDEFGHIJKLMNOPQRSTUVWXYZ")
+    target_box.setCurrentText("Z")
+    assert win._flow_steps_from_table()[row]["target"] == "Z"
     win.close()
     shutil.rmtree(tmp, ignore_errors=True)
 
@@ -271,17 +320,21 @@ def test_editor_timeline_edit():
     shutil.rmtree(tmp, ignore_errors=True)
 
 
-def test_binding_save_and_reload():
-    win, eng, tmp = make_window()
-    win._new_binding()
-    win.hk_box.set_value(0x05)
-    win._apply_binding()
-    assert len(win.trigger.bindings) == 1
-    assert win.trigger.bindings[0].key == 0x05
+def test_program_trigger_settings_survive_profile_reload():
+    win, _, tmp = make_window()
+    win.create_program("saved_trigger", "script")
+    win.detail_hotkey.set_value(-BTN_X1)
+    win.detail_gesture.setCurrentIndex(win.detail_gesture.findData(Gesture.PRESS))
+    win.detail_scope.setCurrentIndex(1)
+    win.detail_window_process.setText("game.exe")
+    assert win._save_program_detail()
 
-    win.store.save(win.profile)
-    again = win.store.load(win.profile.name)
-    assert len(again.bindings) == 1
+    win._load_profile_into_ui()
+    win.load_macro("saved_trigger")
+    assert win.detail_hotkey.value == -BTN_X1
+    assert win.detail_gesture.currentData() == Gesture.PRESS
+    assert win.detail_scope.currentData() is True
+    assert win.detail_window_process.text() == "game.exe"
     win.close()
     shutil.rmtree(tmp, ignore_errors=True)
 
@@ -330,13 +383,16 @@ def test_theme_toggle_persists_light_dark_choice():
     win, _, tmp = make_window()
     assert win.theme_mode == "light"
     assert win.log_view._theme == "light"
+    assert win.mouse_diagram._theme == "light"
     win._toggle_theme()
     assert win.theme_mode == "dark"
     assert win.log_view._theme == "dark"
+    assert win.mouse_diagram._theme == "dark"
     assert win.store.load_settings()["theme"] == "dark"
     win._toggle_theme()
     assert win.theme_mode == "light"
     assert win.log_view._theme == "light"
+    assert win.mouse_diagram._theme == "light"
     win.close()
     shutil.rmtree(tmp, ignore_errors=True)
 

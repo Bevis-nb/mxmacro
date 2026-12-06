@@ -376,12 +376,33 @@ class MouseDiagram(QWidget):
         (BTN_LEFT, "左键"), (BTN_RIGHT, "右键"), (BTN_MIDDLE, "中键"),
         (BTN_X1, "侧键1"), (BTN_X2, "侧键2"),
     )
+    PALETTES = {
+        "light": {
+            "canvas": "#F8FAFD", "body": "#E9EFF7", "outline": "#A8B6C9",
+            "button": "#D8E2EE", "button_outline": "#9BAAC0", "button_text": "#53647B",
+            "active": "#6849DB", "active_ring": "#C9BFFF", "active_text": "#FFFFFF",
+            "wheel": "#BBC8D8", "wheel_line": "#687A91", "footer": "#78859A",
+        },
+        "dark": {
+            "canvas": "#182231", "body": "#101B2D", "outline": "#31547D",
+            "button": "#17263D", "button_outline": "#29496F", "button_text": "#A9BCD2",
+            "active": "#0EA5E9", "active_ring": "#38BDF8", "active_text": "#F8FAFC",
+            "wheel": "#2D4361", "wheel_line": "#7088A5", "footer": "#647A94",
+        },
+    }
 
     def __init__(self, parent=None):
         super().__init__(parent)
         self._pressed: set[int] = set()
+        self._theme = "light"
+        self._colors = self.PALETTES[self._theme]
         self.setMinimumSize(260, 350)
-        self.setToolTip("亮起的区域表示当前物理按下的鼠标按键")
+        self.setToolTip("亮起区域表示当前物理按下的鼠标按键")
+
+    def set_theme(self, mode="light"):
+        self._theme = "dark" if str(mode).casefold() == "dark" else "light"
+        self._colors = self.PALETTES[self._theme]
+        self.update()
 
     def set_button_state(self, mask: int, pressed: bool):
         if pressed:
@@ -397,19 +418,20 @@ class MouseDiagram(QWidget):
         return set(self._pressed)
 
     def _paint_button(self, painter, path, mask, label):
+        colors = self._colors
         if mask in self._pressed:
-            painter.setPen(QPen(QColor("#38BDF8"), 5))
-            painter.setBrush(QColor(14, 165, 233, 210))
+            painter.setPen(QPen(QColor(colors["active_ring"]), 5))
+            painter.setBrush(QColor(colors["active"]))
             painter.drawPath(path)
-            painter.setPen(QPen(QColor("#BAE6FD"), 1.4))
-            painter.setBrush(QColor("#0EA5E9"))
+            painter.setPen(QPen(QColor(colors["active_ring"]), 1.4))
+            painter.setBrush(QColor(colors["active"]))
             painter.drawPath(path)
-            text_color = QColor("#F8FAFC")
+            text_color = QColor(colors["active_text"])
         else:
-            painter.setPen(QPen(QColor("#29496F"), 1.2))
-            painter.setBrush(QColor("#17263D"))
+            painter.setPen(QPen(QColor(colors["button_outline"]), 1.2))
+            painter.setBrush(QColor(colors["button"]))
             painter.drawPath(path)
-            text_color = QColor("#A9BCD2")
+            text_color = QColor(colors["button_text"])
         painter.setPen(text_color)
         painter.setFont(QFont("Microsoft YaHei UI", 9, QFont.DemiBold))
         painter.drawText(path.boundingRect(), Qt.AlignCenter, label)
@@ -418,7 +440,8 @@ class MouseDiagram(QWidget):
         painter = QPainter(self)
         painter.setRenderHint(QPainter.Antialiasing)
         painter.setRenderHint(QPainter.TextAntialiasing)
-        painter.fillRect(self.rect(), QColor("#0F172A"))
+        colors = self._colors
+        painter.fillRect(self.rect(), QColor(colors["canvas"]))
 
         sx = max(0.1, min((self.width() - 22) / 300.0, (self.height() - 22) / 430.0))
         painter.translate((self.width() - 300 * sx) / 2, (self.height() - 430 * sx) / 2)
@@ -433,8 +456,8 @@ class MouseDiagram(QWidget):
         body.lineTo(251, 147)
         body.cubicTo(252, 72, 218, 24, 150, 24)
         body.closeSubpath()
-        painter.setPen(QPen(QColor("#31547D"), 2.2))
-        painter.setBrush(QColor("#101B2D"))
+        painter.setPen(QPen(QColor(colors["outline"]), 2.2))
+        painter.setBrush(QColor(colors["body"]))
         painter.drawPath(body)
 
         left = QPainterPath()
@@ -457,12 +480,13 @@ class MouseDiagram(QWidget):
         wheel_region = QPainterPath()
         wheel_region.addRoundedRect(137, 61, 26, 67, 10, 10)
         self._paint_button(painter, wheel_region, BTN_MIDDLE, "")
-        painter.setPen(QPen(QColor("#0B1220" if BTN_MIDDLE in self._pressed else "#7088A5"), 1.5))
-        painter.setBrush(QColor("#DBEAFE" if BTN_MIDDLE in self._pressed else "#2D4361"))
+        wheel_pressed = BTN_MIDDLE in self._pressed
+        painter.setPen(QPen(QColor(colors["active_text"] if wheel_pressed else colors["wheel_line"]), 1.5))
+        painter.setBrush(QColor(colors["active"] if wheel_pressed else colors["wheel"]))
         painter.drawRoundedRect(143, 69, 14, 43, 6, 6)
-        painter.setPen(QPen(QColor("#7890AA"), 1))
+        painter.setPen(QPen(QColor(colors["wheel_line"]), 1))
         painter.drawLine(150, 117, 150, 135)
-        painter.setPen(QColor("#A9BCD2"))
+        painter.setPen(QColor(colors["button_text"]))
         painter.setFont(QFont("Microsoft YaHei UI", 8, QFont.DemiBold))
         painter.drawText(116, 155, 68, 18, Qt.AlignCenter, "中键 / 滚轮")
 
@@ -473,7 +497,7 @@ class MouseDiagram(QWidget):
         self._paint_button(painter, side1, BTN_X1, "侧键1")
         self._paint_button(painter, side2, BTN_X2, "侧键2")
 
-        painter.setPen(QColor("#647A94"))
+        painter.setPen(QColor(colors["footer"]))
         painter.setFont(QFont("Microsoft YaHei UI", 9))
         painter.drawText(85, 412, 130, 18, Qt.AlignCenter, "物理按键实时状态")
         painter.end()

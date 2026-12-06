@@ -3,12 +3,14 @@ import os
 import shutil
 import sys
 import tempfile
+from unittest.mock import patch
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from mxmacro.engine import (
-    BTN_LEFT, BTN_RIGHT, EV_MOUSE_DOWN, EV_MOUSE_UP, EV_SLEEP,
+    BTN_LEFT, BTN_RIGHT, EV_KEY_DOWN, EV_KEY_UP, EV_MOUSE_DOWN, EV_MOUSE_UP, EV_SLEEP,
 )
+from mxmacro.keys import LETTER_KEYS, name_to_vk
 from mxmacro.programs import (
     DEFAULT_FLOW_STEPS, DEFAULT_SCRIPT_SOURCE, compile_flow_steps,
 )
@@ -39,6 +41,23 @@ def test_flow_supports_delay_before_an_action_and_click():
     ]
 
 
+def test_keyboard_letter_names_accept_all_letters_in_both_cases():
+    assert LETTER_KEYS == tuple(chr(code) for code in range(ord("A"), ord("Z") + 1))
+    for letter in LETTER_KEYS:
+        assert name_to_vk(letter) == ord(letter)
+        assert name_to_vk(letter.lower()) == ord(letter)
+
+    steps = [
+        {"action": "key_press", "target": letter.lower()}
+        for letter in LETTER_KEYS
+    ]
+    events = compile_flow_steps(steps)
+    assert [(event.type, event.a) for event in events] == [
+        event for letter in LETTER_KEYS
+        for event in ((EV_KEY_DOWN, ord(letter)), (EV_KEY_UP, ord(letter)))
+    ]
+
+
 def test_flow_rejects_unknown_button():
     try:
         compile_flow_steps([{"action": "mouse_down", "target": "side3"}])
@@ -52,6 +71,24 @@ def test_default_script_uses_valid_mxmacro_api():
     assert check_syntax(DEFAULT_SCRIPT_SOURCE) is None
     assert "down left" in DEFAULT_SCRIPT_SOURCE
     assert "sleep 100" in DEFAULT_SCRIPT_SOURCE
+
+
+def test_script_save_is_not_blocked_by_stale_binary_cleanup_error():
+    tmp = tempfile.mkdtemp(prefix="mxmacro_stale_binary_test_")
+    try:
+        store = ProfileStore(Paths(tmp))
+        stale_binary = store.paths.macro_path("default", "script1", "mxm")
+        with open(stale_binary, "wb") as stream:
+            stream.write(b"old binary")
+
+        with patch("mxmacro.profiles.os.remove", side_effect=PermissionError("file is busy")):
+            store.save_program("default", "script1", mode="script", source="key z\n")
+
+        saved = store.load_program("default", "script1")
+        assert saved["source"] == "key z\n"
+        assert os.path.exists(stale_binary)
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
 
 
 def test_program_store_roundtrip_for_script_and_flow():
