@@ -225,6 +225,28 @@ QTableWidget#FlowTable QSpinBox {{
     font-size: 14px; min-height: 32px; padding: 3px 8px;
 }}
 QTableWidget#FlowTable QComboBox::drop-down {{ width: 26px; }}
+QFrame#FlowDelayInput {{
+    background: {c['PANEL']}; border: 1px solid {c['BORDER_HI']}; border-radius: 8px;
+}}
+QFrame#FlowDelayInput[inputFocus="true"] {{ border: 1px solid {c['ACCENT']}; }}
+QFrame#FlowDelayInput QSpinBox {{
+    background: transparent; border: none; padding: 0 7px; min-height: 0;
+    font-size: 14px;
+}}
+QFrame#FlowDelayInput QSpinBox:focus {{ border: none; }}
+QToolButton#FlowStepButton {{
+    background: {c['PANEL_HI']}; color: {c['TEXT_DIM']};
+    border: none; border-left: 1px solid {c['BORDER']}; padding: 0;
+}}
+QToolButton#FlowStepButton[direction="up"] {{ border-top-right-radius: 7px; }}
+QToolButton#FlowStepButton[direction="down"] {{
+    border-top: 1px solid {c['BORDER']}; border-bottom-right-radius: 7px;
+}}
+QToolButton#FlowStepButton:disabled {{ color: {c['BORDER_HI']}; }}
+QToolButton#FlowStepButton:hover {{ background: {c['BORDER']}; color: {c['ACCENT']}; }}
+QToolButton#FlowStepButton:pressed {{ background: {c['BORDER_HI']}; }}
+QToolButton#FlowStepButton:focus {{ color: {c['ACCENT']}; }}
+
 
 QSlider::groove:horizontal {{ height: 5px; background: {c['BORDER']}; border-radius: 3px; }}
 QSlider::sub-page:horizontal {{ background: {c['ACCENT']}; border-radius: 3px; }}

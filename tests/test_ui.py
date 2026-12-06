@@ -12,7 +12,7 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from PySide6.QtCore import Qt  # noqa: E402
 from PySide6.QtTest import QTest  # noqa: E402
 from PySide6.QtWidgets import (QApplication, QGroupBox, QHeaderView, QPlainTextEdit,
-                               QScrollArea, QSpinBox, QTabWidget, QDialog, QPushButton,
+                               QScrollArea, QSpinBox, QTabWidget, QDialog, QPushButton, QAbstractSpinBox,
                                QTableWidgetItem)  # noqa: E402
 
 from mxmacro.engine import (BTN_LEFT, BTN_RIGHT, BTN_X1, CH_LOGITECH, CH_SENDINPUT,
@@ -22,6 +22,7 @@ from mxmacro.profiles import Paths, Profile, ProfileStore  # noqa: E402
 from mxmacro.trigger import ActionType, Gesture  # noqa: E402
 from mxmacro.ui.main_window import MainWindow, ProcessPickerDialog  # noqa: E402
 from mxmacro.ui.theme import qss_for, title_bar_qss_for  # noqa: E402
+from mxmacro.ui.widgets import FlowDelayInput  # noqa: E402
 
 from tests.fake_engine import FakeEngine  # noqa: E402
 
@@ -406,6 +407,53 @@ def test_flow_delay_range_is_editable_and_legacy_delay_stays_fixed():
     win._add_flow_step({"action": "delay", "delay_ms": 100})
     fixed_min, fixed_max = win._flow_delay_boxes(1)
     assert (fixed_min.value(), fixed_max.value()) == (100, 100)
+    win.close()
+    shutil.rmtree(tmp, ignore_errors=True)
+
+
+def test_flow_delay_controls_fit_rows_and_step_and_scroll():
+    win, _, tmp = make_window()
+    win.macro_mode_tabs.setCurrentIndex(2)
+    win._set_flow_steps([
+        {"action": "delay", "delay_min_ms": 2, "delay_max_ms": 4}
+        for _ in range(9)
+    ])
+    win.program_editor_dialog.resize(1000, 600)
+    win.program_editor_dialog.show()
+    QApplication.processEvents()
+    table = win.table_flow
+    min_box, max_box = win._flow_delay_boxes(0)
+    minimum, maximum = min_box.parentWidget(), max_box.parentWidget()
+    assert isinstance(minimum, FlowDelayInput) and isinstance(maximum, FlowDelayInput)
+    assert min_box.buttonSymbols() == QAbstractSpinBox.NoButtons
+    assert table.rowHeight(0) >= 54
+    cell = table.cellWidget(0, 3)
+    for widget in (minimum, maximum):
+        assert widget.height() >= 40
+        assert widget.geometry().top() >= 0
+        assert widget.geometry().bottom() < cell.height()
+        assert widget.up_button.height() >= 18
+        assert widget.down_button.height() >= 18
+        assert widget.down_button.geometry().bottom() < widget.height()
+    QTest.mouseClick(minimum.up_button, Qt.LeftButton)
+    assert min_box.value() == 3
+    QTest.mouseClick(maximum.down_button, Qt.LeftButton)
+    assert max_box.value() == 3
+    QTest.mouseClick(maximum.down_button, Qt.LeftButton)
+    assert max_box.value() == 3  # constrained by the minimum
+    max_box.setValue(600000)
+    assert win._flow_steps_from_table()[0]["delay_max_ms"] == 600000
+
+    # Focusing a partly visible final row scrolls the entire row into view.
+    last_min, _ = win._flow_delay_boxes(8)
+    last_min.parentWidget().focused.emit()
+    QApplication.processEvents()
+    rect = table.visualItemRect(table.item(8, 0))
+    assert rect.top() >= 0 and rect.bottom() < table.viewport().height()
+    for theme in ("light", "dark"):
+        style = qss_for(theme)
+        assert "QFrame#FlowDelayInput" in style
+        assert "QToolButton#FlowStepButton" in style
     win.close()
     shutil.rmtree(tmp, ignore_errors=True)
 

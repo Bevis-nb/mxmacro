@@ -33,7 +33,7 @@ from ..programs import (
 from ..trigger import ActionType, Binding, Gesture, TriggerManager, as_gesture, is_mouse_binding
 from ..tray import make_icon
 from .theme import ERR, OK, WARN, qss_for
-from .widgets import HotkeyBox, LabeledSlider, LogView, MouseDiagram, StatusDot, TitleBar
+from .widgets import FlowDelayInput, HotkeyBox, LabeledSlider, LogView, MouseDiagram, StatusDot, TitleBar
 
 
 CHANNEL_ITEMS = [
@@ -946,8 +946,8 @@ class MainWindow(QMainWindow):
         self.table_flow.viewport().installEventFilter(self)
         self.table_flow.setHorizontalHeaderLabels(["#", "操作", "目标 / 参数", "延迟范围 (ms)"])
         self.table_flow.verticalHeader().setVisible(False)
-        self.table_flow.verticalHeader().setDefaultSectionSize(44)
-        self.table_flow.verticalHeader().setMinimumSectionSize(40)
+        self.table_flow.verticalHeader().setDefaultSectionSize(54)
+        self.table_flow.verticalHeader().setMinimumSectionSize(50)
         self.table_flow.setAlternatingRowColors(True)
         self.table_flow.setSelectionBehavior(QAbstractItemView.SelectRows)
         header = self.table_flow.horizontalHeader()
@@ -2006,7 +2006,7 @@ class MainWindow(QMainWindow):
                 widths[3] = max(widths[3], delay_cell.sizeHint().width())
 
         widths[1] = max(widths[1], 150)
-        widths[3] = max(widths[3], 220)
+        widths[3] = max(widths[3], 250)
         for column in (0, 1, 3):
             header.resizeSection(column, widths[column])
         self._resize_flow_target_column()
@@ -2072,7 +2072,7 @@ class MainWindow(QMainWindow):
             }
         row = self.table_flow.rowCount()
         self.table_flow.insertRow(row)
-        self.table_flow.setRowHeight(row, 44)
+        self.table_flow.setRowHeight(row, 54)
         self.table_flow.setItem(row, 0, QTableWidgetItem(str(row + 1)))
 
         action_box = QComboBox()
@@ -2107,32 +2107,32 @@ class MainWindow(QMainWindow):
 
         delay_cell = QWidget()
         delay_cell.setObjectName("FlowDelayRange")
-        delay_cell.setMinimumHeight(34)
+        delay_cell.setMinimumHeight(48)
         delay_cell.setToolTip(
             "每次执行时在最小值和最大值之间随机等待；两值相同时为固定延迟。"
         )
         delay_layout = QHBoxLayout(delay_cell)
-        delay_layout.setContentsMargins(0, 0, 0, 0)
-        delay_layout.setSpacing(4)
-        delay_min_box = QSpinBox()
-        delay_min_box.setObjectName("FlowDelayMin")
-        delay_min_box.setRange(0, MAX_FLOW_DELAY_MS)
-        delay_min_box.setMinimumHeight(34)
+        delay_layout.setContentsMargins(4, 4, 4, 4)
+        delay_layout.setSpacing(5)
+        minimum_input = FlowDelayInput("FlowDelayMin", "最小延迟（毫秒）", MAX_FLOW_DELAY_MS)
+        maximum_input = FlowDelayInput("FlowDelayMax", "最大延迟（毫秒）", MAX_FLOW_DELAY_MS)
+        delay_min_box, delay_max_box = minimum_input.spin, maximum_input.spin
         delay_min_box.setValue(delay_min_ms)
-        delay_min_box.setToolTip("随机延迟最小值（毫秒）")
-        separator = QLabel("~")
+        delay_max_box.setValue(delay_max_ms)
+        separator = QLabel("–")
         separator.setObjectName("Hint")
         separator.setAlignment(Qt.AlignCenter)
-        delay_max_box = QSpinBox()
-        delay_max_box.setObjectName("FlowDelayMax")
-        delay_max_box.setRange(0, MAX_FLOW_DELAY_MS)
-        delay_max_box.setMinimumHeight(34)
-        delay_max_box.setValue(delay_max_ms)
-        delay_max_box.setToolTip("随机延迟最大值（毫秒）")
-        delay_layout.addWidget(delay_min_box, 1)
+        delay_layout.addWidget(minimum_input, 1)
         delay_layout.addWidget(separator)
-        delay_layout.addWidget(delay_max_box, 1)
+        delay_layout.addWidget(maximum_input, 1)
+        for input_widget in (minimum_input, maximum_input):
+            input_widget.focused.connect(
+                lambda r=row: self.table_flow.scrollTo(
+                    self.table_flow.model().index(r, 3), QAbstractItemView.EnsureVisible
+                )
+            )
         delay_max_box.setMinimum(delay_min_ms)
+        maximum_input.update_step_buttons()
         self.table_flow.setCellWidget(row, 3, delay_cell)
         delay_min_box.valueChanged.connect(
             lambda value, r=row: self._on_flow_delay_min_changed(r, value)
@@ -2144,6 +2144,7 @@ class MainWindow(QMainWindow):
         _, delay_max_box = self._flow_delay_boxes(row)
         if delay_max_box is not None and delay_max_box.minimum() != value:
             delay_max_box.setMinimum(value)
+            delay_max_box.parentWidget().update_step_buttons()
 
     def _update_flow_row(self, row):
         if not (0 <= row < self.table_flow.rowCount()):

@@ -4,15 +4,81 @@ from __future__ import annotations
 import datetime
 import os
 
-from PySide6.QtCore import Qt, Signal, QPoint, QSize
+from PySide6.QtCore import Qt, Signal, QPoint, QSize, QEvent
 from PySide6.QtGui import QColor, QFont, QPainter, QPainterPath, QPixmap, QMouseEvent, QPen
 from PySide6.QtWidgets import (
     QHBoxLayout, QLabel, QPushButton, QSizeGrip, QVBoxLayout, QWidget,
-    QPlainTextEdit, QFrame,
+    QPlainTextEdit, QFrame, QAbstractSpinBox, QSpinBox, QToolButton,
 )
 
 from .theme import TITLE_BAR_QSS, palette_for, title_bar_qss_for
 from ..engine import BTN_LEFT, BTN_MIDDLE, BTN_RIGHT, BTN_X1, BTN_X2
+
+
+class FlowDelayInput(QFrame):
+    """A numeric input with spacious, platform-independent step buttons."""
+    focused = Signal()
+
+    def __init__(self, name, label, maximum, parent=None):
+        super().__init__(parent)
+        self.setObjectName("FlowDelayInput")
+        self.setMinimumHeight(40)
+        layout = QHBoxLayout(self)
+        layout.setContentsMargins(1, 1, 1, 1)
+        layout.setSpacing(0)
+
+        self.spin = QSpinBox(self)
+        self.spin.setObjectName(name)
+        self.spin.setButtonSymbols(QAbstractSpinBox.NoButtons)
+        self.spin.setRange(0, maximum)
+        self.spin.setMinimumWidth(max(72, self.spin.fontMetrics().horizontalAdvance(str(maximum)) + 22))
+        self.spin.setAccessibleName(label)
+        self.spin.installEventFilter(self)
+        layout.addWidget(self.spin, 1)
+        self.setFocusProxy(self.spin)
+
+        steps = QVBoxLayout()
+        steps.setContentsMargins(0, 0, 0, 0)
+        steps.setSpacing(0)
+        self.up_button = self._step_button(Qt.UpArrow, f"增加{label}")
+        self.down_button = self._step_button(Qt.DownArrow, f"减少{label}")
+        self.up_button.clicked.connect(self.spin.stepUp)
+        self.down_button.clicked.connect(self.spin.stepDown)
+        self.spin.valueChanged.connect(self.update_step_buttons)
+        self.update_step_buttons()
+        steps.addWidget(self.up_button, 1)
+        steps.addWidget(self.down_button, 1)
+        layout.addLayout(steps)
+
+    def _step_button(self, arrow, label):
+        button = QToolButton(self)
+        button.setObjectName("FlowStepButton")
+        button.setArrowType(arrow)
+        button.setProperty("direction", "up" if arrow == Qt.UpArrow else "down")
+        button.setAccessibleName(label)
+        button.setToolTip(label)
+        button.setFixedWidth(28)
+        button.setMinimumHeight(18)
+        button.setAutoRepeat(True)
+        button.setFocusPolicy(Qt.StrongFocus)
+        button.installEventFilter(self)
+        return button
+
+    def update_step_buttons(self, *_):
+        self.up_button.setEnabled(self.spin.value() < self.spin.maximum())
+        self.down_button.setEnabled(self.spin.value() > self.spin.minimum())
+
+    def eventFilter(self, watched, event):
+        if event.type() == QEvent.FocusIn:
+            self.setProperty("inputFocus", True)
+            self.style().unpolish(self)
+            self.style().polish(self)
+            self.focused.emit()
+        elif event.type() == QEvent.FocusOut:
+            self.setProperty("inputFocus", False)
+            self.style().unpolish(self)
+            self.style().polish(self)
+        return super().eventFilter(watched, event)
 
 
 # ============================== 标题栏 =====================================
