@@ -139,13 +139,12 @@ def test_flow_program_example_binds_to_mouse_side_button_1():
     binding = next(b for b in win.trigger.bindings if b.macro == "click_chain")
     assert binding.key == -BTN_X1
     assert binding.action == ActionType.PLAY_MACRO
-    assert binding.enabled and win.chk_program_enabled.isChecked()
+    assert binding.enabled
 
-    win.chk_program_enabled.setChecked(False)
+    win.btn_toggle_program.click()
     win.load_macro("click_chain")
-    assert not win.chk_program_enabled.isChecked()
     assert not next(b for b in win.trigger.bindings if b.macro == "click_chain").enabled
-    win.chk_program_enabled.setChecked(True)
+    win.btn_toggle_program.click()
 
     win.trigger._handle(MxEvent.from_dict({"type": EV_MOUSE_DOWN, "a": BTN_X1}), now=2.0)
     win.trigger._handle(MxEvent.from_dict({"type": EV_MOUSE_UP, "a": BTN_X1}), now=2.05)
@@ -482,7 +481,9 @@ def test_program_toggle_updates_trigger_list_and_persists_without_losing_edits()
     win, eng, tmp = make_window()
     win.create_program("toggle_flow", "flow")
     assert isinstance(win.btn_toggle_program, QPushButton)
-    assert isinstance(win.chk_program_enabled, QPushButton)
+    assert not hasattr(win, "chk_program_enabled")
+    assert not any("启用" in b.text() or "停用" in b.text()
+                   for b in win.program_editor_dialog.findChildren(QPushButton))
     assert win.btn_toggle_program.text() == "停用程序"
     assert win.lbl_program_enabled.text() == "已启用"
     assert win.list_macros.currentItem().text().startswith("🟢")
@@ -495,10 +496,9 @@ def test_program_toggle_updates_trigger_list_and_persists_without_losing_edits()
     assert not win._program_binding("toggle_flow").enabled
     assert win.btn_toggle_program.text() == "启用程序"
     assert win.lbl_program_enabled.text() == "已停用"
-    assert win.list_macros.currentItem().text().startswith("⚪")
+    assert win.list_macros.currentItem().text().startswith("🔴")
     assert win.detail_window_process.text() == "game.exe"
     assert win._program_detail_dirty
-    assert not win.chk_program_enabled.isChecked()
     stored = win.store.load(win.profile.name)
     assert not next(b for b in stored.bindings if b.get("macro") == "toggle_flow")["enabled"]
 
@@ -528,6 +528,40 @@ def test_program_toggle_updates_trigger_list_and_persists_without_losing_edits()
     shutil.rmtree(tmp, ignore_errors=True)
 
 
+def test_editor_preserves_disabled_state_after_changes_and_rename():
+    win, _, tmp = make_window()
+    win.create_program("disabled_script", "script")
+    win.btn_toggle_program.click()
+    assert not win._program_binding("disabled_script").enabled
+    assert win.list_macros.currentItem().text().startswith("🔴")
+
+    # The editor changes the hotkey and gesture, but cannot re-enable it.
+    win.load_macro("disabled_script")
+    win.hk_program.set_value(-BTN_RIGHT)
+    win._on_program_hotkey_changed(-BTN_RIGHT)
+    win.combo_program_gesture.setCurrentIndex(win.combo_program_gesture.findData(Gesture.PRESS))
+    win.edit_program_script.setPlainText("click left\n")
+    assert win.save_macro()
+    binding = win._program_binding("disabled_script")
+    assert (binding.key, binding.gesture, binding.enabled) == (-BTN_RIGHT, Gesture.PRESS, False)
+    win.load_macro("disabled_script")
+    assert not win._program_binding("disabled_script").enabled
+    assert win.lbl_program_enabled.text() == "已停用"
+
+    win.edit_macro_name.setText("renamed_disabled")
+    assert win.save_macro()
+    assert not win._program_binding("renamed_disabled").enabled
+    assert win.list_macros.currentItem().text().startswith("🔴")
+
+    # New programs still use the default enabled state, independently of the old one.
+    win.create_program("new_enabled", "script")
+    assert win._program_binding("new_enabled").enabled
+    assert win.list_macros.currentItem().text().startswith("🟢")
+    assert not win._program_binding("renamed_disabled").enabled
+    win.close()
+    shutil.rmtree(tmp, ignore_errors=True)
+
+
 def test_toggle_requires_binding_and_failed_save_rolls_back():
     win, _, tmp = make_window()
     win.create_program("toggle_failure", "flow")
@@ -543,7 +577,7 @@ def test_toggle_requires_binding_and_failed_save_rolls_back():
     assert win._save_program_detail()
     assert not win.btn_toggle_program.isEnabled()
     assert "绑定热键" in win.lbl_program_enabled.text()
-    assert win.list_macros.currentItem().text().startswith("⚪")
+    assert win.list_macros.currentItem().text().startswith("🔴")
     win.close()
     shutil.rmtree(tmp, ignore_errors=True)
 

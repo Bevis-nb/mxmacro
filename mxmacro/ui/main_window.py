@@ -727,13 +727,6 @@ class MainWindow(QMainWindow):
         key_passthrough = QLabel("原按键照常传递")
         key_passthrough.setObjectName("Hint")
         grid.addWidget(key_passthrough, 1, 3)
-        self.chk_program_enabled = QPushButton()
-        self.chk_program_enabled.setObjectName("ProgramToggle")
-        self.chk_program_enabled.setCheckable(True)
-        self.chk_program_enabled.toggled.connect(self._update_editor_enabled_button)
-        self.chk_program_enabled.toggled.connect(self._program_binding_field_changed)
-        self.chk_program_enabled.setChecked(True)
-        grid.addWidget(self.chk_program_enabled, 2, 1, alignment=Qt.AlignLeft)
         outer.addWidget(info)
 
         actions = QHBoxLayout()
@@ -2228,10 +2221,6 @@ class MainWindow(QMainWindow):
         matches = self._program_bindings(name)
         return matches[0] if matches else None
 
-    def _update_editor_enabled_button(self, enabled):
-        self.chk_program_enabled.setText("已启用 · 点击停用" if enabled else "已停用 · 点击启用")
-        self.chk_program_enabled.setToolTip("切换该程序的热键触发状态。")
-
     def _sync_editor_binding_fields(self, binding):
         # Saving the details must not leave the editor's hidden controls stale:
         # they are used again when saving the program or playback settings.
@@ -2242,7 +2231,6 @@ class MainWindow(QMainWindow):
                                       None if binding else "未绑定")
             if binding:
                 self._select_program_gesture(binding.gesture)
-            self.chk_program_enabled.setChecked(binding.enabled if binding else True)
         finally:
             self._loading_program = was_loading
 
@@ -2516,7 +2504,8 @@ class MainWindow(QMainWindow):
             binding.loops = max(0, int(self.spin_loops.value()))
             binding.speed = float(self.spin_speed.value())
             binding.swallow = False
-            binding.enabled = self.chk_program_enabled.isChecked()
+            # Existing bindings keep their main-window enabled state; newly
+            # created bindings use Binding's enabled-by-default value.
             if not matches:
                 self.trigger.bindings.append(binding)
             self._save_bindings()
@@ -2563,7 +2552,6 @@ class MainWindow(QMainWindow):
         )
         key_in_use = any(b.key == -BTN_X1 and b.enabled for b in self.trigger.bindings)
         self.hk_program.set_value(-BTN_X1 if not key_in_use else 0)
-        self.chk_program_enabled.setChecked(True)
         self._loading_program = False
         self._update_program_summary()
 
@@ -2852,13 +2840,11 @@ class MainWindow(QMainWindow):
         if binding:
             self.hk_program.set_value(binding.key)
             self._select_program_gesture(binding.gesture)
-            self.chk_program_enabled.setChecked(binding.enabled)
         else:
             self.hk_program.set_value(0, "未绑定")
             self.combo_program_gesture.setCurrentIndex(
                 max(0, self.combo_program_gesture.findData(Gesture.TAP))
             )
-            self.chk_program_enabled.setChecked(True)
         self._set_program_playback_settings(program, binding)
         self._loading_program = False
         self._update_program_summary()
@@ -2949,13 +2935,11 @@ class MainWindow(QMainWindow):
         if binding:
             self.hk_program.set_value(binding.key)
             self._select_program_gesture(binding.gesture)
-            self.chk_program_enabled.setChecked(binding.enabled)
         else:
             self.hk_program.set_value(0, "未绑定")
             self.combo_program_gesture.setCurrentIndex(
                 max(0, self.combo_program_gesture.findData(Gesture.TAP))
             )
-            self.chk_program_enabled.setChecked(True)
         self._set_program_playback_settings({"loop": loop_count, "speed": speed}, binding)
         self._loading_program = False
         self.save_macro()
@@ -3466,7 +3450,7 @@ class MainWindow(QMainWindow):
             if binding:
                 trigger_label = (BTN_NAMES.get(-binding.key, "鼠标按键")
                                  if is_mouse_binding(binding.key) else vk_name(binding.key))
-            state = "🟢" if binding and binding.enabled else "⚪"
+            state = "🟢" if binding and binding.enabled else "🔴"
             item = QListWidgetItem(f"{state}  {name}     [{trigger_label}]")
             item.setSizeHint(QSize(180, 48))
             item.setData(Qt.UserRole, name)
@@ -3548,7 +3532,6 @@ class MainWindow(QMainWindow):
         self.combo_program_gesture.setCurrentIndex(
             max(0, self.combo_program_gesture.findData(Gesture.TAP))
         )
-        self.chk_program_enabled.setChecked(True)
         self._loading_program = False
 
         # 通道
