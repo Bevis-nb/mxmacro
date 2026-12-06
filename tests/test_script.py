@@ -117,6 +117,19 @@ def test_runner_thread():
     assert not errs, errs
 
 
+def test_runner_stop_is_not_lost_before_thread_initializes():
+    import threading
+    done = threading.Event()
+    e = FakeEngine()
+    runner = ScriptRunner(e, "click left", on_done=done.set)
+    runner.stop()
+    runner.start()
+    assert done.wait(3), "已停止的脚本线程没有结束"
+    runner.join(timeout=1)
+    assert not runner.is_alive()
+    assert not any(name == "click" for name, _, _ in e.calls)
+
+
 if __name__ == "__main__":
     fns = [v for k, v in sorted(globals().items()) if k.startswith("test_")]
     for fn in fns:

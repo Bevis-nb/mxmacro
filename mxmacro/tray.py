@@ -1,4 +1,4 @@
-"""托盘常驻 + 全局热键（通过引擎的屏蔽表实现"宏键不穿透"）。"""
+"""托盘常驻 + 引擎启停与配置切换菜单。"""
 from __future__ import annotations
 
 from PySide6.QtCore import QObject, Signal, Qt

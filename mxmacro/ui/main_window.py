@@ -132,6 +132,7 @@ class MainWindow(QMainWindow):
         self.mouse_monitor_enabled = True
         self._driver_test_state = None
         self._script_runner: ScriptRunner | None = None
+        self._program_editor_trigger_state: bool | None = None
 
         self.setWindowTitle("MX Macro")
         self.setAttribute(Qt.WA_TranslucentBackground, True)
@@ -536,11 +537,9 @@ class MainWindow(QMainWindow):
         self.detail_enabled.setChecked(True)
         self.detail_enabled.toggled.connect(self._mark_program_detail_dirty)
         trigger_layout.addWidget(self.detail_enabled, 1, 0, 1, 2)
-        self.detail_swallow = QCheckBox("屏蔽原按键")
-        self.detail_swallow.setChecked(True)
-        self.detail_swallow.setToolTip("开启后，触发热键不会继续传递给前台应用。")
-        self.detail_swallow.toggled.connect(self._mark_program_detail_dirty)
-        trigger_layout.addWidget(self.detail_swallow, 1, 2, 1, 2)
+        key_passthrough = QLabel("触发键仍会传递给前台应用")
+        key_passthrough.setObjectName("Hint")
+        trigger_layout.addWidget(key_passthrough, 1, 2, 1, 2)
 
         trigger_layout.addWidget(QLabel("运行范围"), 2, 0)
         self.detail_scope = QComboBox()
@@ -634,10 +633,9 @@ class MainWindow(QMainWindow):
             self.combo_program_gesture.addItem(text, gesture)
         self.combo_program_gesture.currentIndexChanged.connect(self._program_binding_field_changed)
         grid.addWidget(self.combo_program_gesture, 1, 2)
-        self.chk_program_swallow = QCheckBox("屏蔽原按键")
-        self.chk_program_swallow.setChecked(True)
-        self.chk_program_swallow.toggled.connect(self._program_binding_field_changed)
-        grid.addWidget(self.chk_program_swallow, 1, 3)
+        key_passthrough = QLabel("原按键照常传递")
+        key_passthrough.setObjectName("Hint")
+        grid.addWidget(key_passthrough, 1, 3)
         self.chk_program_enabled = QCheckBox("启用触发绑定")
         self.chk_program_enabled.setChecked(True)
         self.chk_program_enabled.toggled.connect(self._program_binding_field_changed)
@@ -2075,7 +2073,6 @@ class MainWindow(QMainWindow):
                 self.detail_hotkey.set_value(binding.key)
                 self._select_program_gesture(binding.gesture, self.detail_gesture)
                 self.detail_enabled.setChecked(binding.enabled)
-                self.detail_swallow.setChecked(binding.swallow)
                 has_window_scope = bool(binding.window_process or binding.window_title)
                 self.detail_scope.setCurrentIndex(
                     max(0, self.detail_scope.findData(has_window_scope))
@@ -2088,7 +2085,6 @@ class MainWindow(QMainWindow):
                     max(0, self.detail_gesture.findData(Gesture.TAP))
                 )
                 self.detail_enabled.setChecked(True)
-                self.detail_swallow.setChecked(True)
                 self.detail_scope.setCurrentIndex(0)
                 self.detail_window_process.clear()
                 self.detail_window_title.clear()
@@ -2153,7 +2149,7 @@ class MainWindow(QMainWindow):
             binding.loops = max(0, int(self.spin_loops.value()))
             binding.speed = float(self.spin_speed.value())
             binding.enabled = self.detail_enabled.isChecked()
-            binding.swallow = self.detail_swallow.isChecked()
+            binding.swallow = False
             binding.window_process = process
             binding.window_title = title
             if not matches:
@@ -2235,7 +2231,7 @@ class MainWindow(QMainWindow):
             binding.param = name if mode == "script" else ""
             binding.loops = max(0, int(self.spin_loops.value()))
             binding.speed = float(self.spin_speed.value())
-            binding.swallow = self.chk_program_swallow.isChecked()
+            binding.swallow = False
             binding.enabled = self.chk_program_enabled.isChecked()
             if not matches:
                 self.trigger.bindings.append(binding)
@@ -2283,7 +2279,6 @@ class MainWindow(QMainWindow):
         )
         key_in_use = any(b.key == -BTN_X1 and b.enabled for b in self.trigger.bindings)
         self.hk_program.set_value(-BTN_X1 if not key_in_use else 0)
-        self.chk_program_swallow.setChecked(True)
         self.chk_program_enabled.setChecked(True)
         self._loading_program = False
         self._update_program_summary()
@@ -2306,13 +2301,59 @@ class MainWindow(QMainWindow):
         self._update_program_summary()
         self._load_program_detail_fields()
 
+    def _pause_other_programs_for_editor(self):
+        """Suspend global triggers and stop jobs that could race the editor."""
+        if self._program_editor_trigger_state is not None:
+            return True
+        self._program_editor_trigger_state = self.trigger.enabled
+        self.trigger.set_enabled(False)
+        self.btn_resume.setText("恢复宏")
+
+        script_stopped = self._stop_script(wait_timeout=0.5)
+        failures = []
+        for operation in (self.engine.stop_play, self.engine.rapidfire_stop,
+                          self.engine.release_all):
+            try:
+                operation()
+            except Exception as error:
+                failures.append(str(error))
+        if failures:
+            self.log("暂停程序时发生错误：" + "；".join(failures), 0)
+        self.log("程序编辑期间已暂停其他程序触发", 2)
+        return script_stopped and not failures
+
+    def _resume_program_triggers_after_editor(self):
+        previous_enabled = self._program_editor_trigger_state
+        if previous_enabled is None:
+            return
+        self._program_editor_trigger_state = None
+        self.trigger.set_enabled(previous_enabled)
+        self.btn_resume.setText("暂停宏" if previous_enabled else "恢复宏")
+        self.log("已恢复程序触发状态", 3 if previous_enabled else 2)
+
+    def _enter_program_editor(self):
+        if self._pause_other_programs_for_editor():
+            return True
+        self._resume_program_triggers_after_editor()
+        QMessageBox.warning(
+            self, "程序未能停止", "当前程序未能安全停止，暂时无法打开编辑器。请先停止运行中的程序后重试。"
+        )
+        return False
+
     def _new_program(self):
         # No creation-type prompt: the editor's selected mode is stored on save.
         previous_name = self.current_macro
         self._prepare_program_editor()
         self.tabs.setCurrentIndex(1)
         self.program_editor_dialog.setWindowTitle("添加程序")
-        if self.program_editor_dialog.exec() != QDialog.Accepted:
+        if not self._enter_program_editor():
+            self._restore_program_after_editor_cancel(previous_name)
+            return
+        try:
+            result = self.program_editor_dialog.exec()
+        finally:
+            self._resume_program_triggers_after_editor()
+        if result != QDialog.Accepted:
             self._restore_program_after_editor_cancel(previous_name)
 
     def _open_program_editor(self, name=None):
@@ -2332,14 +2373,20 @@ class MainWindow(QMainWindow):
             if result == QMessageBox.No:
                 self._load_program_detail_fields()
         previous_name = self.current_macro
-        self.load_macro(name)
-        if self.current_macro != name:
-            if previous_name:
-                self.load_macro(previous_name)
+        if not self._enter_program_editor():
             return
-        self.tabs.setCurrentIndex(1)
-        self.program_editor_dialog.setWindowTitle(f"编辑程序 · {name}")
-        if self.program_editor_dialog.exec() != QDialog.Accepted:
+        try:
+            self.load_macro(name)
+            if self.current_macro != name:
+                if previous_name:
+                    self.load_macro(previous_name)
+                return
+            self.tabs.setCurrentIndex(1)
+            self.program_editor_dialog.setWindowTitle(f"编辑程序 · {name}")
+            result = self.program_editor_dialog.exec()
+        finally:
+            self._resume_program_triggers_after_editor()
+        if result != QDialog.Accepted:
             self._restore_program_after_editor_cancel(name)
 
     def _edit_selected_program(self):
@@ -2521,14 +2568,12 @@ class MainWindow(QMainWindow):
         if binding:
             self.hk_program.set_value(binding.key)
             self._select_program_gesture(binding.gesture)
-            self.chk_program_swallow.setChecked(binding.swallow)
             self.chk_program_enabled.setChecked(binding.enabled)
         else:
             self.hk_program.set_value(0, "未绑定")
             self.combo_program_gesture.setCurrentIndex(
                 max(0, self.combo_program_gesture.findData(Gesture.TAP))
             )
-            self.chk_program_swallow.setChecked(True)
             self.chk_program_enabled.setChecked(True)
         self._set_program_playback_settings(program, binding)
         self._loading_program = False
@@ -2620,14 +2665,12 @@ class MainWindow(QMainWindow):
         if binding:
             self.hk_program.set_value(binding.key)
             self._select_program_gesture(binding.gesture)
-            self.chk_program_swallow.setChecked(binding.swallow)
             self.chk_program_enabled.setChecked(binding.enabled)
         else:
             self.hk_program.set_value(0, "未绑定")
             self.combo_program_gesture.setCurrentIndex(
                 max(0, self.combo_program_gesture.findData(Gesture.TAP))
             )
-            self.chk_program_swallow.setChecked(True)
             self.chk_program_enabled.setChecked(True)
         self._set_program_playback_settings({"loop": loop_count, "speed": speed}, binding)
         self._loading_program = False
@@ -2716,8 +2759,7 @@ class MainWindow(QMainWindow):
             if error:
                 self.log(f"脚本 {name} 语法错误：{error}", 0)
                 return False
-            self._start_script_source(source, name)
-            return True
+            return self._start_script_source(source, name)
         try:
             events = (compile_flow_steps(program.get("flow_steps", [])) if mode == "flow"
                       else list(program.get("events", [])))
@@ -2747,14 +2789,18 @@ class MainWindow(QMainWindow):
         self.log("紧急停止：已松开所有按键", 0)
 
     def _toggle_pause(self):
-        self.trigger.enabled = not self.trigger.enabled
+        if self._program_editor_trigger_state is not None:
+            # Tray actions can still arrive while the modal editor is open.
+            self.trigger.set_enabled(False)
+            self.btn_resume.setText("恢复宏")
+            self.log("编辑程序期间，其他程序保持暂停", 2)
+            return
+        self.trigger.set_enabled(not self.trigger.enabled)
         if self.trigger.enabled:
             self.btn_resume.setText("暂停宏")
-            self.trigger._sync_blocking()
             self.log("宏触发已启用", 3)
         else:
             self.btn_resume.setText("恢复宏")
-            self.trigger.clear_blocking()
             self.log("宏触发已暂停", 2)
 
     # ==================================================================== 编辑器
@@ -2927,7 +2973,9 @@ class MainWindow(QMainWindow):
         self._start_script_source(source, self.current_macro or "编辑器")
 
     def _start_script_source(self, source: str, name: str):
-        self._stop_script()
+        if not self._stop_script(wait_timeout=0.5):
+            self.log("上一个脚本仍在退出，已阻止并发运行。", 0)
+            return False
         label = name or "编辑器"
         self._script_runner = ScriptRunner(
             self.engine, source,
@@ -2937,11 +2985,19 @@ class MainWindow(QMainWindow):
         )
         self._script_runner.start()
         self.log(f"脚本 {label} 开始执行", 3)
+        return True
 
-    def _stop_script(self):
-        if self._script_runner and self._script_runner.is_alive():
-            self._script_runner.stop()
-            self.log("脚本已停止", 2)
+    def _stop_script(self, wait_timeout=0.25):
+        runner = self._script_runner
+        if not runner or not runner.is_alive():
+            return True
+        runner.stop()
+        runner.join(timeout=max(0.0, float(wait_timeout)))
+        if runner.is_alive():
+            self.log("脚本仍在退出，已拒绝启动另一个程序。", 0)
+            return False
+        self.log("脚本已停止", 2)
+        return True
 
     def _run_script_by_name(self, name: str) -> bool:
         program = self.store.load_program(self.profile.name, name)
@@ -2967,8 +3023,7 @@ class MainWindow(QMainWindow):
         if error:
             self.log(f"脚本 {name} 语法错误：{error}", 0)
             return False
-        self._start_script_source(source, name)
-        return True
+        return self._start_script_source(source, name)
 
     # ==================================================================== 性能
     def _reset_stats(self):
@@ -3207,7 +3262,6 @@ class MainWindow(QMainWindow):
         self.combo_program_gesture.setCurrentIndex(
             max(0, self.combo_program_gesture.findData(Gesture.TAP))
         )
-        self.chk_program_swallow.setChecked(True)
         self.chk_program_enabled.setChecked(True)
         self._loading_program = False
 

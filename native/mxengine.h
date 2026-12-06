@@ -144,7 +144,7 @@ MXAPI int  mx_hook_start(void);
 MXAPI int  mx_hook_stop(void);
 MXAPI int  mx_hook_clear(void);                      // 清空录制缓冲
 
-// 屏蔽（吞噬）按键 / 鼠标键：宏触发键不再漏进游戏
+// 兼容旧版的显式输入屏蔽 API；程序触发绑定默认始终透传物理输入。
 MXAPI int  mx_block_key(int vk, int on);
 MXAPI int  mx_block_mouse(int mask, int on);
 MXAPI int  mx_block_clear(void);

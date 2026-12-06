@@ -103,7 +103,7 @@ def test_program_detail_exposes_press_release_click_and_window_scope():
 
 def test_home_mouse_diagram_tracks_unbound_physical_buttons():
     win, _, tmp = make_window()
-    win.trigger.enabled = False
+    win.trigger.set_enabled(False)
     down = MxEvent(); down.type = EV_MOUSE_DOWN; down.a = BTN_RIGHT
     up = MxEvent(); up.type = EV_MOUSE_UP; up.a = BTN_RIGHT
     win.trigger._handle(down, now=1.0)
@@ -180,7 +180,29 @@ def test_macro_page_removes_duplicate_trigger_rules_view():
     assert win.detail_hotkey is not None
     assert win.detail_gesture is not None
     assert win.detail_scope is not None
+    assert not hasattr(win, "detail_swallow")
+    assert not hasattr(win, "chk_program_swallow")
     assert [win.nav_buttons[i].toolTip() for i in range(4)] == ["首页", "宏编程", "设置", "关于"]
+    win.close()
+    shutil.rmtree(tmp, ignore_errors=True)
+
+
+def test_program_editor_pauses_running_jobs_and_restores_trigger_state():
+    win, eng, tmp = make_window()
+    eng.calls.clear()
+    assert win._pause_other_programs_for_editor()
+    assert not win.trigger.enabled
+    operations = {call[0] for call in eng.calls}
+    assert {"stop_play", "rapidfire_stop", "release_all"} <= operations
+    win._resume_program_triggers_after_editor()
+    assert win.trigger.enabled
+    assert win.btn_resume.text() == "暂停宏"
+
+    win.trigger.set_enabled(False)
+    assert win._pause_other_programs_for_editor()
+    win._resume_program_triggers_after_editor()
+    assert not win.trigger.enabled
+    assert win.btn_resume.text() == "恢复宏"
     win.close()
     shutil.rmtree(tmp, ignore_errors=True)
 
@@ -197,6 +219,7 @@ def test_script_program_persists_editable_source_and_trigger():
     binding = next(b for b in win.trigger.bindings if b.param == "script_one")
     assert binding.key == -BTN_X1
     assert binding.action == ActionType.RUN_SCRIPT
+    assert not binding.swallow
     win.close()
     shutil.rmtree(tmp, ignore_errors=True)
 

@@ -95,7 +95,7 @@ class Binding:
     loops: int = 1
     speed: float = 1.0
     param: str = ""                # send_keys 的按键串 / 配置文件名 / 脚本函数名
-    swallow: bool = True           # 是否屏蔽原按键，避免漏进游戏
+    swallow: bool = False          # 旧配置兼容字段；物理按键始终透传
     hold_ms: int = 350             # 长按判定阈值
     turbo_ms: int = 40             # 按住循环间隔
     enabled: bool = True
@@ -107,6 +107,9 @@ class Binding:
         self.gesture = as_gesture(self.gesture)
         self.action = as_action(self.action)
         self.key = int(self.key)
+        # `swallow` remains in the saved schema for backward compatibility,
+        # but original physical input is no longer blocked by program rules.
+        self.swallow = False
 
     def to_dict(self):
         return {
@@ -128,7 +131,7 @@ class Binding:
             loops=int(d.get("loops", 1)),
             speed=float(d.get("speed", 1.0)),
             param=d.get("param", ""),
-            swallow=bool(d.get("swallow", True)),
+            swallow=bool(d.get("swallow", False)),
             hold_ms=int(d.get("hold_ms", 350)),
             turbo_ms=int(d.get("turbo_ms", 40)),
             enabled=bool(d.get("enabled", True)),
@@ -170,6 +173,7 @@ class TriggerManager(QObject):
         self.double_ms = 600        # 连击判定窗口
         self._blocked_keys: set[int] = set()
         self._blocked_btns: set[int] = set()
+        self._suppressed_until_release: set[int] = set()
         self.active_process = ""
         self.active_title = ""
         self._script_hook = None      # 由主窗口注入：fn(name) -> bool
@@ -190,6 +194,19 @@ class TriggerManager(QObject):
         self.poll_ms = max(1, int(ms))
         if self._timer.isActive():
             self._timer.start(self.poll_ms)
+
+    def set_enabled(self, enabled: bool):
+        enabled = bool(enabled)
+        if not enabled:
+            self._suppressed_until_release.update(
+                key for key, state in self.states.items() if state.is_down
+            )
+        self.enabled = enabled
+        # Never carry a half-finished hold/tap across a pause boundary.
+        self.states.clear()
+        self._pending_hold.clear()
+        self._turbo_map.clear()
+        self._sync_blocking()
 
     def set_script_hook(self, fn):
         self._script_hook = fn
@@ -246,29 +263,8 @@ class TriggerManager(QObject):
             self._sync_blocking()
 
     def _sync_blocking(self):
-        """把 swallow 的按键告诉引擎，让它们从游戏里被吞掉"""
-        want_keys, want_btns = set(), set()
-        for b in self.bindings:
-            if (not self.enabled or not b.enabled or not b.swallow
-                    or not self._window_matches(b)):
-                continue
-            if is_mouse_binding(b.key):
-                want_btns.add(-b.key)
-            else:
-                want_keys.add(b.key)
-        try:
-            # 只更新差异，减少 DLL 调用
-            for k in want_keys - self._blocked_keys:
-                self.engine.block_key(k, True)
-            for k in self._blocked_keys - want_keys:
-                self.engine.block_key(k, False)
-            for m in want_btns - self._blocked_btns:
-                self.engine.block_mouse(m, True)
-            for m in self._blocked_btns - want_btns:
-                self.engine.block_mouse(m, False)
-        except Exception:
-            pass
-        self._blocked_keys, self._blocked_btns = want_keys, want_btns
+        """物理按键始终透传；清除旧版本配置可能留下的屏蔽位。"""
+        self.clear_blocking()
 
     def clear_blocking(self):
         try:
@@ -312,11 +308,21 @@ class TriggerManager(QObject):
             for mask in (BTN_LEFT, BTN_RIGHT, BTN_MIDDLE, BTN_X1, BTN_X2):
                 if ev.a & mask:
                     self.state_changed.emit(str(-mask), pressed)
+        key = self._key_of(ev)
+        pressed = ev.type in (EV_KEY_DOWN, EV_MOUSE_DOWN)
         if not self.enabled:
+            if key is not None:
+                if pressed:
+                    self._suppressed_until_release.add(key)
+                else:
+                    self._suppressed_until_release.discard(key)
+            return
+        if key in self._suppressed_until_release:
+            if not pressed:
+                self._suppressed_until_release.discard(key)
             return
         # 先推进时间：长按 / 连击窗口到点就触发，与"当前这条事件绑没绑"无关
         self._advance(now)
-        key = self._key_of(ev)
         if key is None:
             return
         rules = [b for b in self.bindings
@@ -468,7 +474,7 @@ class TriggerManager(QObject):
                 ok = self._script_hook(b.param) if self._script_hook else False
                 self.action_fired.emit("run_script", f"{b.param} -> {ok}")
             elif b.action == ActionType.ENGINE_TOGGLE:
-                self.enabled = not self.enabled
+                self.set_enabled(not self.enabled)
                 self.action_fired.emit("engine_toggle",
                                        "启用" if self.enabled else "暂停")
             else:
