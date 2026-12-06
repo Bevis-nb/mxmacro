@@ -606,10 +606,17 @@ class MainWindow(QMainWindow):
         self.detail_gesture.currentIndexChanged.connect(self._mark_program_detail_dirty)
         trigger_layout.addWidget(self.detail_gesture, 0, 3)
 
-        self.detail_enabled = QCheckBox("启用程序")
-        self.detail_enabled.setChecked(True)
-        self.detail_enabled.toggled.connect(self._mark_program_detail_dirty)
-        trigger_layout.addWidget(self.detail_enabled, 1, 0, 1, 2)
+        enable_row = QHBoxLayout()
+        self.btn_toggle_program = QPushButton("停用程序")
+        self.btn_toggle_program.setObjectName("ProgramToggle")
+        self.btn_toggle_program.setToolTip("立即保存并切换热键触发；不会中断已启动的任务。")
+        self.btn_toggle_program.clicked.connect(self._toggle_selected_program)
+        enable_row.addWidget(self.btn_toggle_program)
+        self.lbl_program_enabled = QLabel("未绑定热键")
+        self.lbl_program_enabled.setObjectName("Hint")
+        enable_row.addWidget(self.lbl_program_enabled)
+        enable_row.addStretch(1)
+        trigger_layout.addLayout(enable_row, 1, 0, 1, 2)
         key_passthrough = QLabel("触发键仍会传递给前台应用")
         key_passthrough.setObjectName("Hint")
         trigger_layout.addWidget(key_passthrough, 1, 2, 1, 2)
@@ -720,10 +727,13 @@ class MainWindow(QMainWindow):
         key_passthrough = QLabel("原按键照常传递")
         key_passthrough.setObjectName("Hint")
         grid.addWidget(key_passthrough, 1, 3)
-        self.chk_program_enabled = QCheckBox("启用触发绑定")
-        self.chk_program_enabled.setChecked(True)
+        self.chk_program_enabled = QPushButton()
+        self.chk_program_enabled.setObjectName("ProgramToggle")
+        self.chk_program_enabled.setCheckable(True)
+        self.chk_program_enabled.toggled.connect(self._update_editor_enabled_button)
         self.chk_program_enabled.toggled.connect(self._program_binding_field_changed)
-        grid.addWidget(self.chk_program_enabled, 2, 1, 1, 3)
+        self.chk_program_enabled.setChecked(True)
+        grid.addWidget(self.chk_program_enabled, 2, 1, alignment=Qt.AlignLeft)
         outer.addWidget(info)
 
         actions = QHBoxLayout()
@@ -2205,14 +2215,68 @@ class MainWindow(QMainWindow):
             index = combo.count() - 1
         combo.setCurrentIndex(index)
 
+    def _program_bindings(self, name):
+        return [binding for binding in self.trigger.bindings if (
+            (binding.action in (ActionType.PLAY_MACRO, ActionType.TOGGLE_MACRO)
+             and binding.macro == name)
+            or (binding.action == ActionType.RUN_SCRIPT and binding.param == name)
+        )]
+
     def _program_binding(self, name=None):
         name = name or self.edit_macro_name.text().strip() or self.current_macro
-        for binding in self.trigger.bindings:
-            if ((binding.action in (ActionType.PLAY_MACRO, ActionType.TOGGLE_MACRO)
-                 and binding.macro == name)
-                    or (binding.action == ActionType.RUN_SCRIPT and binding.param == name)):
-                return binding
-        return None
+        matches = self._program_bindings(name)
+        return matches[0] if matches else None
+
+    def _update_editor_enabled_button(self, enabled):
+        self.chk_program_enabled.setText("已启用 · 点击停用" if enabled else "已停用 · 点击启用")
+        self.chk_program_enabled.setToolTip("切换该程序的热键触发状态。")
+
+    def _sync_editor_binding_fields(self, binding):
+        # Saving the details must not leave the editor's hidden controls stale:
+        # they are used again when saving the program or playback settings.
+        was_loading = self._loading_program
+        self._loading_program = True
+        try:
+            self.hk_program.set_value(binding.key if binding else 0,
+                                      None if binding else "未绑定")
+            if binding:
+                self._select_program_gesture(binding.gesture)
+            self.chk_program_enabled.setChecked(binding.enabled if binding else True)
+        finally:
+            self._loading_program = was_loading
+
+    def _update_program_enabled_control(self, binding):
+        self.btn_toggle_program.setEnabled(binding is not None and bool(self.current_macro))
+        if binding is None:
+            self.btn_toggle_program.setText("启用程序")
+            self.lbl_program_enabled.setText("请先绑定热键并保存")
+        else:
+            self.btn_toggle_program.setText("停用程序" if binding.enabled else "启用程序")
+            self.lbl_program_enabled.setText("已启用" if binding.enabled else "已停用")
+
+    def _toggle_selected_program(self):
+        bindings = self._program_bindings(self.current_macro) if self.current_macro else []
+        if not bindings:
+            return
+        old_states = [binding.enabled for binding in bindings]
+        old_profile_bindings = self.profile.bindings
+        enabled = not bindings[0].enabled
+        for binding in bindings:
+            binding.enabled = enabled
+        try:
+            self._save_bindings()
+        except Exception as error:
+            for binding, old in zip(bindings, old_states):
+                binding.enabled = old
+            self.profile.bindings = old_profile_bindings
+            self.trigger.set_bindings(self.trigger.bindings)
+            QMessageBox.warning(self, "保存失败", f"无法更改程序状态：{error}")
+            return
+        self._sync_editor_binding_fields(bindings[0])
+        self._refresh_bindings()
+        self._update_program_summary()
+        self._update_program_enabled_control(bindings[0])
+        self.log(f"程序 {self.current_macro} 的热键触发已{'启用' if enabled else '停用'}", 3)
 
     def _set_program_playback_settings(self, program, binding=None):
         loops = binding.loops if binding else program.get("loop", 1)
@@ -2287,7 +2351,6 @@ class MainWindow(QMainWindow):
             if binding:
                 self.detail_hotkey.set_value(binding.key)
                 self._select_program_gesture(binding.gesture, self.detail_gesture)
-                self.detail_enabled.setChecked(binding.enabled)
                 has_window_scope = bool(binding.window_process or binding.window_title)
                 self.detail_scope.setCurrentIndex(
                     max(0, self.detail_scope.findData(has_window_scope))
@@ -2299,13 +2362,13 @@ class MainWindow(QMainWindow):
                 self.detail_gesture.setCurrentIndex(
                     max(0, self.detail_gesture.findData(Gesture.TAP))
                 )
-                self.detail_enabled.setChecked(True)
                 self.detail_scope.setCurrentIndex(0)
                 self.detail_window_process.clear()
                 self.detail_window_title.clear()
             enabled = bool(name)
             self.program_trigger_group.setEnabled(enabled)
             self.btn_save_program_detail.setEnabled(enabled)
+            self._update_program_enabled_control(binding)
             self._program_detail_dirty = False
             self.lbl_program_detail_dirty.hide()
         finally:
@@ -2339,11 +2402,7 @@ class MainWindow(QMainWindow):
             QMessageBox.warning(self, "运行范围不完整", "指定窗口范围至少需要填写进程名或标题关键字。")
             return False
 
-        matches = [binding for binding in self.trigger.bindings if (
-            (binding.action in (ActionType.PLAY_MACRO, ActionType.TOGGLE_MACRO)
-             and binding.macro == name)
-            or (binding.action == ActionType.RUN_SCRIPT and binding.param == name)
-        )]
+        matches = self._program_bindings(name)
         if key == 0:
             for binding in matches:
                 self.trigger.bindings.remove(binding)
@@ -2364,7 +2423,6 @@ class MainWindow(QMainWindow):
                 binding.param = ""
             binding.loops = max(0, int(self.spin_loops.value()))
             binding.speed = float(self.spin_speed.value())
-            binding.enabled = self.detail_enabled.isChecked()
             binding.swallow = False
             binding.window_process = process
             binding.window_title = title
@@ -2372,6 +2430,7 @@ class MainWindow(QMainWindow):
                 self.trigger.bindings.append(binding)
 
         self._save_bindings()
+        self._sync_editor_binding_fields(self._program_binding(name))
         self._refresh_bindings()
         self._update_program_summary()
         self._load_program_detail_fields()

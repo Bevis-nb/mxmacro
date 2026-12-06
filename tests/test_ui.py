@@ -12,7 +12,7 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from PySide6.QtCore import Qt  # noqa: E402
 from PySide6.QtTest import QTest  # noqa: E402
 from PySide6.QtWidgets import (QApplication, QGroupBox, QHeaderView, QPlainTextEdit,
-                               QScrollArea, QSpinBox, QTabWidget, QDialog,
+                               QScrollArea, QSpinBox, QTabWidget, QDialog, QPushButton,
                                QTableWidgetItem)  # noqa: E402
 
 from mxmacro.engine import (BTN_LEFT, BTN_RIGHT, BTN_X1, CH_LOGITECH, CH_SENDINPUT,
@@ -415,7 +415,7 @@ def test_program_detail_saves_press_gesture_enabled_state_and_window_scope():
     win.create_program("press_scope", "script")
     win.detail_hotkey.set_value(-BTN_X1)
     win.detail_gesture.setCurrentIndex(win.detail_gesture.findData(Gesture.PRESS))
-    win.detail_enabled.setChecked(False)
+    win.btn_toggle_program.click()
     win.detail_scope.setCurrentIndex(1)
     win.detail_window_process.setText("game.exe")
     assert win._save_program_detail()
@@ -426,6 +426,76 @@ def test_program_detail_saves_press_gesture_enabled_state_and_window_scope():
     assert not binding.enabled
     assert binding.window_process == "game.exe"
     assert binding.window_title == ""
+    win.close()
+    shutil.rmtree(tmp, ignore_errors=True)
+
+
+def test_program_toggle_updates_trigger_list_and_persists_without_losing_edits():
+    win, eng, tmp = make_window()
+    win.create_program("toggle_flow", "flow")
+    assert isinstance(win.btn_toggle_program, QPushButton)
+    assert isinstance(win.chk_program_enabled, QPushButton)
+    assert win.btn_toggle_program.text() == "停用程序"
+    assert win.lbl_program_enabled.text() == "已启用"
+    assert win.list_macros.currentItem().text().startswith("🟢")
+
+    # An unrelated unsaved scope edit must not be discarded or saved by the toggle.
+    win.detail_scope.setCurrentIndex(1)
+    win.detail_window_process.setText("game.exe")
+    assert win._program_detail_dirty
+    win.btn_toggle_program.click()
+    assert not win._program_binding("toggle_flow").enabled
+    assert win.btn_toggle_program.text() == "启用程序"
+    assert win.lbl_program_enabled.text() == "已停用"
+    assert win.list_macros.currentItem().text().startswith("⚪")
+    assert win.detail_window_process.text() == "game.exe"
+    assert win._program_detail_dirty
+    assert not win.chk_program_enabled.isChecked()
+    stored = win.store.load(win.profile.name)
+    assert not next(b for b in stored.bindings if b.get("macro") == "toggle_flow")["enabled"]
+
+    eng.calls.clear()
+    win.trigger._handle(MxEvent.from_dict({"type": EV_MOUSE_DOWN, "a": BTN_X1}), now=2.0)
+    win.trigger._handle(MxEvent.from_dict({"type": EV_MOUSE_UP, "a": BTN_X1}), now=2.05)
+    assert not any(name == "play" for name, _, _ in eng.calls)
+
+    assert win._save_program_detail()
+    assert not win._program_binding("toggle_flow").enabled
+    # Saving the editor later must not restore a stale enabled state or scope.
+    assert win.save_macro()
+    assert not win._program_binding("toggle_flow").enabled
+    assert win._program_binding("toggle_flow").window_process == "game.exe"
+    win.trigger.set_active_window("game.exe", "Game")
+    win.btn_toggle_program.click()
+    assert win._program_binding("toggle_flow").enabled
+    assert win.list_macros.currentItem().text().startswith("🟢")
+    win.trigger._handle(MxEvent.from_dict({"type": EV_MOUSE_DOWN, "a": BTN_X1}), now=4.0)
+    win.trigger._handle(MxEvent.from_dict({"type": EV_MOUSE_UP, "a": BTN_X1}), now=4.05)
+    assert any(name == "play" for name, _, _ in eng.calls)
+    win._load_profile_into_ui()
+    win.load_macro("toggle_flow")
+    assert win._program_binding("toggle_flow").enabled
+    assert win.btn_toggle_program.text() == "停用程序"
+    win.close()
+    shutil.rmtree(tmp, ignore_errors=True)
+
+
+def test_toggle_requires_binding_and_failed_save_rolls_back():
+    win, _, tmp = make_window()
+    win.create_program("toggle_failure", "flow")
+    with patch.object(win.store, "save", side_effect=OSError("disk full")), \
+            patch("mxmacro.ui.main_window.QMessageBox.warning") as warning:
+        win.btn_toggle_program.click()
+        assert warning.called
+    assert win._program_binding("toggle_failure").enabled
+    assert win.list_macros.currentItem().text().startswith("🟢")
+    assert win.btn_toggle_program.text() == "停用程序"
+    assert next(b for b in win.profile.bindings if b.get("macro") == "toggle_failure")["enabled"]
+    win.detail_hotkey.set_value(0)
+    assert win._save_program_detail()
+    assert not win.btn_toggle_program.isEnabled()
+    assert "绑定热键" in win.lbl_program_enabled.text()
+    assert win.list_macros.currentItem().text().startswith("⚪")
     win.close()
     shutil.rmtree(tmp, ignore_errors=True)
 

@@ -190,6 +190,9 @@ QPushButton#Primary {{
 QPushButton#Primary:hover {{ background: {c['ACCENT_2']}; border-color: {c['ACCENT_2']}; color: white; }}
 QPushButton#Danger {{ border-color: #D69AA0; color: {c['ERR']}; background: {c['PANEL']}; }}
 QPushButton#Danger:hover {{ background: {c['ERR']}; border-color: {c['ERR']}; color: white; }}
+QPushButton#ProgramToggle {{ color: {c['ACCENT']}; border-color: {c['ACCENT']}; padding: 6px 14px; }}
+QPushButton#ProgramToggle:checked {{ background: {c['PANEL_HI']}; }}
+QPushButton#ProgramToggle:disabled {{ color: {c['TEXT_DIM']}; border-color: {c['BORDER']}; }}
 QPushButton#Ghost {{ background: transparent; border: 1px dashed {c['BORDER_HI']}; }}
 QPushButton#Small {{ padding: 4px 9px; min-width: 42px; font-size: 11px; }}
 QPushButton#ThemeBtn {{ padding: 0; min-width: 34px; max-width: 34px; }}
