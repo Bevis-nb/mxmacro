@@ -57,6 +57,9 @@ def test_window_builds():
     assert win.tabs.count() == 4
     assert [win.tabs.tabText(i) for i in range(4)] == ["首页", "宏编程", "设置", "关于"]
     assert win.mouse_diagram is not None
+    assert not win.windowIcon().isNull()
+    assert not QApplication.instance().windowIcon().isNull()
+    assert not win.program_editor_dialog.windowIcon().isNull()
     win.close()
     shutil.rmtree(tmp, ignore_errors=True)
 

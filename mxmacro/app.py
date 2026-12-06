@@ -14,7 +14,20 @@ from .osd import Osd
 from .profiles import Paths, ProfileStore, WindowRule
 from .ui.main_window import MainWindow
 from .ui.theme import qss_for
+from .tray import make_icon
 from .window_watch import WindowWatcher, foreground_info
+
+
+def _set_windows_taskbar_app_id():
+    """Keep MX Macro grouped under its own icon instead of python.exe on Windows."""
+    if sys.platform != "win32":
+        return
+    try:
+        ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID(
+            ctypes.c_wchar_p("Bevis.MXMacro")
+        )
+    except Exception:
+        pass
 
 
 def is_admin() -> bool:
@@ -109,9 +122,11 @@ class AppContext:
 
 
 def main():
+    _set_windows_taskbar_app_id()
     app = QApplication(sys.argv)
     app.setApplicationName("MX Macro")
     app.setOrganizationName("MXMacro")
+    app.setWindowIcon(make_icon())
     app.setQuitOnLastWindowClosed(False)     # 关窗后留在托盘
 
     paths = Paths()

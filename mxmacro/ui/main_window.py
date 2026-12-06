@@ -30,6 +30,7 @@ from ..programs import (
     compile_flow_steps,
 )
 from ..trigger import ActionType, Binding, Gesture, TriggerManager, is_mouse_binding
+from ..tray import make_icon
 from .theme import ERR, OK, WARN, qss_for
 from .widgets import HotkeyBox, LabeledSlider, LogView, MouseDiagram, StatusDot, TitleBar
 
@@ -134,6 +135,10 @@ class MainWindow(QMainWindow):
 
         self.setWindowTitle("MX Macro")
         self.setWindowFlags(Qt.FramelessWindowHint | Qt.Window)
+        self.setWindowIcon(make_icon())
+        app = QApplication.instance()
+        if app is not None:
+            app.setWindowIcon(self.windowIcon())
         self.resize(1360, 760)
         self.setMinimumSize(1120, 680)
 
@@ -588,6 +593,7 @@ class MainWindow(QMainWindow):
     def _build_program_editor_dialog(self):
         self.program_editor_dialog = QDialog(self)
         self.program_editor_dialog.setWindowTitle("程序编辑器")
+        self.program_editor_dialog.setWindowIcon(self.windowIcon())
         self.program_editor_dialog.setMinimumSize(1020, 620)
         self.program_editor_dialog.resize(1180, 720)
         self.program_editor_dialog.setWindowModality(Qt.ApplicationModal)
@@ -1495,6 +1501,7 @@ class MainWindow(QMainWindow):
     def _build_window_rules_dialog(self):
         self.window_rules_dialog = QDialog(self)
         self.window_rules_dialog.setWindowTitle("窗口自动切档规则")
+        self.window_rules_dialog.setWindowIcon(self.windowIcon())
         self.window_rules_dialog.setMinimumSize(700, 440)
         self.window_rules_dialog.resize(860, 560)
         layout = QVBoxLayout(self.window_rules_dialog)

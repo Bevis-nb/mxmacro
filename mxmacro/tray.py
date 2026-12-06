@@ -1,28 +1,46 @@
 """托盘常驻 + 全局热键（通过引擎的屏蔽表实现"宏键不穿透"）。"""
 from __future__ import annotations
 
-from PySide6.QtCore import QObject, Signal
-from PySide6.QtGui import QAction, QColor, QIcon, QPainter, QPixmap
+from PySide6.QtCore import QObject, Signal, Qt
+from PySide6.QtGui import QAction, QColor, QFont, QIcon, QLinearGradient, QPainter, QPixmap
 from PySide6.QtWidgets import QMenu, QSystemTrayIcon
 
 
 def make_icon(text="M", color="#38BDF8", size=64) -> QIcon:
-    """没有资源文件时画一个圆形图标，省得打包漏图"""
-    pm = QPixmap(size, size)
-    pm.fill(QColor(0, 0, 0, 0))
-    p = QPainter(pm)
-    p.setRenderHint(QPainter.Antialiasing)
-    p.setBrush(QColor("#0F172A"))
-    p.setPen(QColor(color))
-    p.drawEllipse(3, 3, size - 6, size - 6)
-    p.setPen(QColor(color))
-    f = p.font()
-    f.setPixelSize(int(size * 0.5))
-    f.setBold(True)
-    p.setFont(f)
-    p.drawText(pm.rect(), 0x84, text)  # AlignCenter
-    p.end()
-    return QIcon(pm)
+    """Draw one crisp MX Macro mark at common Windows / Qt icon sizes."""
+    icon = QIcon()
+    sizes = sorted({16, 20, 24, 32, 40, 48, 64, 128, 256, max(16, int(size))})
+    accent = QColor(color)
+    for side in sizes:
+        pm = QPixmap(side, side)
+        pm.fill(QColor(0, 0, 0, 0))
+        painter = QPainter(pm)
+        painter.setRenderHint(QPainter.Antialiasing)
+        gradient = QLinearGradient(0, 0, side, side)
+        gradient.setColorAt(0, QColor("#6045D8"))
+        gradient.setColorAt(1, QColor("#218BDB"))
+        painter.setBrush(gradient)
+        painter.setPen(Qt.NoPen)
+        inset = max(1, round(side * 0.06))
+        painter.drawRoundedRect(
+            inset, inset, side - inset * 2, side - inset * 2,
+            side * 0.23, side * 0.23,
+        )
+
+        font = QFont("Segoe UI")
+        font.setPixelSize(max(8, round(side * 0.62)))
+        font.setBold(True)
+        painter.setFont(font)
+        painter.setPen(QColor("#FFFFFF"))
+        painter.drawText(pm.rect().adjusted(0, -round(side * 0.025), 0, 0), Qt.AlignCenter, text)
+
+        dot = max(2, round(side * 0.11))
+        painter.setPen(Qt.NoPen)
+        painter.setBrush(accent)
+        painter.drawEllipse(round(side * 0.69), round(side * 0.15), dot, dot)
+        painter.end()
+        icon.addPixmap(pm)
+    return icon
 
 
 class TrayController(QObject):
