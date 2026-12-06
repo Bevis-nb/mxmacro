@@ -6,7 +6,7 @@ import os
 import sys
 import time
 
-from PySide6.QtCore import Qt, QTimer, Signal, QSize, QUrl
+from PySide6.QtCore import Qt, QTimer, Signal, QSize, QUrl, QEvent
 from PySide6.QtGui import QCursor, QDesktopServices, QKeySequence, QShortcut, QTextOption
 from PySide6.QtWidgets import (
     QApplication, QCheckBox, QComboBox, QDialog, QDoubleSpinBox,
@@ -25,6 +25,7 @@ from ..engine import (
 from ..keys import LETTER_KEYS, describe, vk_name
 from ..profiles import Paths, Profile, ProfileStore, MacroInfo, WindowRule
 from ..script_engine import ScriptRunner, check_syntax
+from ..processes import running_process_names
 from ..programs import (
     DEFAULT_FLOW_STEPS, DEFAULT_SCRIPT_SOURCE, FLOW_ACTIONS, MAX_FLOW_DELAY_MS,
     PROGRAM_MODES, compile_flow_steps, flow_delay_bounds_ms, flow_delay_expected_us,
@@ -96,6 +97,78 @@ def _window_rule_check_item(checked=True):
     item.setFlags(Qt.ItemIsUserCheckable | Qt.ItemIsEnabled | Qt.ItemIsSelectable)
     item.setCheckState(Qt.Checked if checked else Qt.Unchecked)
     return item
+
+
+class ProcessPickerDialog(QDialog):
+    """Choose an executable name; the scope then matches all its processes."""
+    def __init__(self, parent=None, process_provider=running_process_names):
+        super().__init__(parent)
+        self.setWindowTitle("选择运行中的进程")
+        self.resize(480, 480)
+        self.process_provider = process_provider
+        layout = QVBoxLayout(self)
+        hint = QLabel("选择进程名后，将匹配该程序的所有窗口。")
+        hint.setWordWrap(True)
+        layout.addWidget(hint)
+        row = QHBoxLayout()
+        self.search = QLineEdit()
+        self.search.setPlaceholderText("搜索进程名…")
+        self.search.textChanged.connect(self._filter)
+        row.addWidget(self.search, 1)
+        refresh = QPushButton("刷新")
+        refresh.clicked.connect(self.refresh)
+        row.addWidget(refresh)
+        layout.addLayout(row)
+        self.list = QListWidget()
+        self.list.itemDoubleClicked.connect(lambda _item: self.accept())
+        self.list.itemSelectionChanged.connect(self._update_confirm)
+        layout.addWidget(self.list, 1)
+        self.status = QLabel()
+        self.status.setObjectName("Hint")
+        layout.addWidget(self.status)
+        buttons = QHBoxLayout()
+        buttons.addStretch(1)
+        cancel = QPushButton("取消")
+        cancel.clicked.connect(self.reject)
+        buttons.addWidget(cancel)
+        self.confirm = QPushButton("确认选择")
+        self.confirm.setObjectName("Primary")
+        self.confirm.clicked.connect(self.accept)
+        buttons.addWidget(self.confirm)
+        layout.addLayout(buttons)
+        self.refresh()
+
+    def refresh(self):
+        self.list.clear()
+        try:
+            names = self.process_provider()
+        except Exception as error:
+            self.status.setText(f"无法读取进程列表：{error}")
+            self._update_confirm()
+            return
+        self.list.addItems(names)
+        self._filter()
+        self._update_confirm()
+
+    def _filter(self, *_):
+        query = self.search.text().strip().casefold()
+        visible = 0
+        for i in range(self.list.count()):
+            item = self.list.item(i)
+            hidden = query not in item.text().casefold()
+            item.setHidden(hidden)
+            if hidden and item.isSelected():
+                item.setSelected(False)
+            visible += not hidden
+        self.status.setText(f"{visible} 个进程名" if visible else "没有匹配的进程，请尝试刷新或修改搜索。")
+        self._update_confirm()
+
+    def _update_confirm(self):
+        self.confirm.setEnabled(bool(self.list.selectedItems()))
+
+    def selected_process(self):
+        selected = self.list.selectedItems()
+        return selected[0].text() if selected else ""
 
 
 class MainWindow(QMainWindow):
@@ -558,19 +631,25 @@ class MainWindow(QMainWindow):
         self.detail_window_title.setPlaceholderText("窗口标题关键字")
         self.detail_window_title.textEdited.connect(self._mark_program_detail_dirty)
         window_row.addWidget(self.detail_window_title, 1)
+        trigger_layout.addLayout(window_row, 2, 2, 1, 2)
+        window_actions = QHBoxLayout()
+        window_actions.addStretch(1)
         self.btn_capture_program_window = QPushButton("拾取窗口")
         self.btn_capture_program_window.clicked.connect(self._capture_program_window)
-        window_row.addWidget(self.btn_capture_program_window)
-        trigger_layout.addLayout(window_row, 2, 2, 1, 2)
+        window_actions.addWidget(self.btn_capture_program_window)
+        self.btn_select_program_window = QPushButton("选择进程")
+        self.btn_select_program_window.clicked.connect(self._select_program_process)
+        window_actions.addWidget(self.btn_select_program_window)
+        trigger_layout.addLayout(window_actions, 3, 2, 1, 2)
 
         self.lbl_program_detail_dirty = QLabel("有未保存更改")
         self.lbl_program_detail_dirty.setObjectName("Unsaved")
         self.lbl_program_detail_dirty.hide()
-        trigger_layout.addWidget(self.lbl_program_detail_dirty, 3, 0, 1, 2)
+        trigger_layout.addWidget(self.lbl_program_detail_dirty, 4, 0, 1, 2)
         self.btn_save_program_detail = QPushButton("保存触发设置")
         self.btn_save_program_detail.setObjectName("Primary")
         self.btn_save_program_detail.clicked.connect(self._save_program_detail)
-        trigger_layout.addWidget(self.btn_save_program_detail, 3, 3, alignment=Qt.AlignRight)
+        trigger_layout.addWidget(self.btn_save_program_detail, 4, 3, alignment=Qt.AlignRight)
         layout.addWidget(trigger_group)
 
         actions = QHBoxLayout()
@@ -578,14 +657,10 @@ class MainWindow(QMainWindow):
         self.btn_edit_selected_program.setObjectName("Primary")
         self.btn_edit_selected_program.clicked.connect(self._edit_selected_program)
         actions.addWidget(self.btn_edit_selected_program)
-        self.btn_run_selected_program = QPushButton("运行 / 播放")
-        self.btn_run_selected_program.clicked.connect(self._run_selected_program)
-        actions.addWidget(self.btn_run_selected_program)
         actions.addStretch(1)
         layout.addLayout(actions)
         layout.addStretch(1)
         self.btn_edit_selected_program.setEnabled(False)
-        self.btn_run_selected_program.setEnabled(False)
         scroll.setWidget(content)
         page_layout.addWidget(scroll, 1)
         return page
@@ -858,6 +933,7 @@ class MainWindow(QMainWindow):
 
         self.table_flow = QTableWidget(0, 4)
         self.table_flow.setObjectName("FlowTable")
+        self.table_flow.viewport().installEventFilter(self)
         self.table_flow.setHorizontalHeaderLabels(["#", "操作", "目标 / 参数", "延迟范围 (ms)"])
         self.table_flow.verticalHeader().setVisible(False)
         self.table_flow.verticalHeader().setDefaultSectionSize(44)
@@ -1880,6 +1956,12 @@ class MainWindow(QMainWindow):
             out.append(ev)
         return out
 
+    def eventFilter(self, watched, event):
+        if (hasattr(self, "table_flow") and watched is self.table_flow.viewport()
+                and event.type() == QEvent.Resize):
+            self._resize_flow_target_column()
+        return super().eventFilter(watched, event)
+
     def _resize_flow_columns(self):
         """Fit each column to its header and controls; reserve dynamic growth for parameters."""
         table = self.table_flow
@@ -1913,6 +1995,8 @@ class MainWindow(QMainWindow):
             if isinstance(delay_cell, QWidget):
                 widths[3] = max(widths[3], delay_cell.sizeHint().width())
 
+        widths[1] = max(widths[1], 150)
+        widths[3] = max(widths[3], 220)
         for column in (0, 1, 3):
             header.resizeSection(column, widths[column])
         self._resize_flow_target_column()
@@ -1938,7 +2022,8 @@ class MainWindow(QMainWindow):
             texts.extend(target_box.itemText(index) for index in range(target_box.count()))
             for text in texts:
                 width = max(width, font_metrics.horizontalAdvance(text) + 52)
-        header.resizeSection(2, width)
+        available = table.viewport().width() - sum(table.columnWidth(c) for c in (0, 1, 3))
+        header.resizeSection(2, max(width, available))
 
     def _flow_delay_boxes(self, row):
         delay_cell = self.table_flow.cellWidget(row, 3)
@@ -2187,7 +2272,6 @@ class MainWindow(QMainWindow):
                 self.lbl_selected_steps.setText("—")
                 self.lbl_selected_duration.setText("—")
             self.btn_edit_selected_program.setEnabled(ready)
-            self.btn_run_selected_program.setEnabled(ready)
 
     def _load_program_detail_fields(self):
         if not hasattr(self, "detail_hotkey"):
@@ -2239,6 +2323,7 @@ class MainWindow(QMainWindow):
         self.detail_window_process.setEnabled(specific and bool(self.current_macro))
         self.detail_window_title.setEnabled(specific and bool(self.current_macro))
         self.btn_capture_program_window.setEnabled(specific and bool(self.current_macro))
+        self.btn_select_program_window.setEnabled(specific and bool(self.current_macro))
         if mark:
             self._mark_program_detail_dirty()
 
@@ -2292,6 +2377,14 @@ class MainWindow(QMainWindow):
         self._load_program_detail_fields()
         self.log(f"已保存程序 {name} 的热键与运行范围", 3)
         return True
+
+    def _select_program_process(self):
+        dialog = ProcessPickerDialog(self)
+        if dialog.exec() == QDialog.Accepted and dialog.selected_process():
+            self.detail_window_process.setText(dialog.selected_process())
+            # A title from a previously picked window would silently narrow the new scope.
+            self.detail_window_title.clear()
+            self._mark_program_detail_dirty()
 
     def _capture_program_window(self):
         self.btn_capture_program_window.setEnabled(False)

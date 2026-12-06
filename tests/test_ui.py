@@ -12,7 +12,7 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from PySide6.QtCore import Qt  # noqa: E402
 from PySide6.QtTest import QTest  # noqa: E402
 from PySide6.QtWidgets import (QApplication, QGroupBox, QHeaderView, QPlainTextEdit,
-                               QScrollArea, QSpinBox, QTabWidget,
+                               QScrollArea, QSpinBox, QTabWidget, QDialog,
                                QTableWidgetItem)  # noqa: E402
 
 from mxmacro.engine import (BTN_LEFT, BTN_RIGHT, BTN_X1, CH_LOGITECH, CH_SENDINPUT,
@@ -20,7 +20,7 @@ from mxmacro.engine import (BTN_LEFT, BTN_RIGHT, BTN_X1, CH_LOGITECH, CH_SENDINP
                             FLAG_ABSOLUTE, MxEvent)  # noqa: E402
 from mxmacro.profiles import Paths, Profile, ProfileStore  # noqa: E402
 from mxmacro.trigger import ActionType, Gesture  # noqa: E402
-from mxmacro.ui.main_window import MainWindow  # noqa: E402
+from mxmacro.ui.main_window import MainWindow, ProcessPickerDialog  # noqa: E402
 from mxmacro.ui.theme import qss_for, title_bar_qss_for  # noqa: E402
 
 from tests.fake_engine import FakeEngine  # noqa: E402
@@ -297,7 +297,7 @@ def test_flow_columns_fit_content_and_long_parameter_does_not_resize_dialog():
     other_widths = {column: table.columnWidth(column) for column in (0, 1, 3)}
     dialog_size = win.program_editor_dialog.size()
 
-    long_target = "12345678901234567890,-98765432109876543210"
+    long_target = "1234567890" * 150
     win._add_flow_step({"action": "move", "target": long_target, "delay_ms": 0})
     QApplication.processEvents()
     long_box = table.cellWidget(1, 2)
@@ -311,6 +311,74 @@ def test_flow_columns_fit_content_and_long_parameter_does_not_resize_dialog():
     long_box.setCurrentText("10,-5")
     QApplication.processEvents()
     assert table.columnWidth(2) == short_width
+    win.close()
+    shutil.rmtree(tmp, ignore_errors=True)
+
+
+def test_flow_columns_use_available_space_and_expand_for_text():
+    win, _, tmp = make_window()
+    win.program_editor_dialog.show()
+    QApplication.processEvents()
+    table = win.table_flow
+    win._set_flow_steps([{"action": "mouse_click", "target": "右键", "delay_ms": 0}])
+    QApplication.processEvents()
+    assert sum(table.columnWidth(i) for i in range(4)) >= table.viewport().width() - 2
+    action = table.cellWidget(0, 1)
+    assert table.columnWidth(1) >= max(action.fontMetrics().horizontalAdvance(action.itemText(i))
+                                       for i in range(action.count())) + 52
+    assert table.columnWidth(3) >= 220
+    win.close()
+    shutil.rmtree(tmp, ignore_errors=True)
+
+
+def test_process_picker_search_refresh_and_empty_selection():
+    dialog = ProcessPickerDialog(process_provider=lambda: ["game.exe", "other.exe"])
+    assert not dialog.confirm.isEnabled()
+    dialog.search.setText("GAME")
+    assert not dialog.list.item(0).isHidden()
+    assert dialog.list.item(1).isHidden()
+    dialog.list.setCurrentRow(0)
+    assert dialog.selected_process() == "game.exe"
+    assert dialog.confirm.isEnabled()
+    dialog.search.setText("other")
+    assert not dialog.confirm.isEnabled()
+    dialog.refresh()
+    assert dialog.list.count() == 2
+    dialog.close()
+
+
+def test_process_picker_error_is_visible():
+    def fail():
+        raise OSError("access denied")
+    dialog = ProcessPickerDialog(process_provider=fail)
+    assert "access denied" in dialog.status.text()
+    assert not dialog.confirm.isEnabled()
+    dialog.close()
+
+
+def test_select_process_cancel_and_save_scope():
+    win, _, tmp = make_window()
+    win.create_program("select_process", "script")
+    win.detail_hotkey.set_value(-BTN_X1)
+    win.detail_scope.setCurrentIndex(1)
+    win.detail_window_process.setText("old.exe")
+    win.detail_window_title.setText("Old title")
+    with patch("mxmacro.ui.main_window.ProcessPickerDialog") as picker:
+        picker.return_value.exec.return_value = QDialog.Rejected
+        win._select_program_process()
+        assert win.detail_window_process.text() == "old.exe"
+        assert win.detail_window_title.text() == "Old title"
+        picker.return_value.exec.return_value = QDialog.Accepted
+        picker.return_value.selected_process.return_value = "game.exe"
+        win._select_program_process()
+    assert win.detail_window_process.text() == "game.exe"
+    assert win.detail_window_title.text() == ""
+    assert win._program_detail_dirty
+    assert win._save_program_detail()
+    binding = next(b for b in win.trigger.bindings if b.param == "select_process")
+    assert (binding.window_process, binding.window_title) == ("game.exe", "")
+    win.detail_scope.setCurrentIndex(0)
+    assert not win.btn_select_program_window.isEnabled()
     win.close()
     shutil.rmtree(tmp, ignore_errors=True)
 
