@@ -202,7 +202,7 @@ class MainWindow(QMainWindow):
         root.setObjectName("AppShell")
         self.setCentralWidget(root)
         outer = QVBoxLayout(root)
-        outer.setContentsMargins(28, 24, 28, 24)
+        outer.setContentsMargins(0, 0, 0, 0)
         outer.setSpacing(0)
 
         workspace = QWidget()

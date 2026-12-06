@@ -64,14 +64,9 @@ QWidget {{
 }}
 QMainWindow {{ background: transparent; }}
 QDialog {{ background: {c['BG']}; border: 1px solid {c['BORDER']}; }}
-QWidget#AppShell {{
-    background: qlineargradient(x1:0,y1:0,x2:1,y2:1,
-        stop:0 {('#55A8CB' if mode == 'light' else '#17283A')},
-        stop:0.48 {('#8CBAD4' if mode == 'light' else '#25344B')},
-        stop:1 {('#D4C5E9' if mode == 'light' else '#332D50')});
-}}
+QWidget#AppShell {{ background: {c['PANEL']}; }}
 QWidget#Workspace {{
-    background: {c['PANEL']}; border: 1px solid {c['BORDER']}; border-radius: 22px;
+    background: {c['PANEL']}; border: none; border-radius: 0;
 }}
 QWidget#WorkspaceBody {{ background: {c['PANEL']}; }}
 QWidget#NavRail {{
@@ -80,7 +75,7 @@ QWidget#NavRail {{
 QWidget#MainContent {{ background: {c['BG_ALT']}; }}
 QWidget#StatusBar {{
     background: {c['PANEL']}; border-top: 1px solid {c['BORDER']};
-    border-bottom-left-radius: 22px; border-bottom-right-radius: 22px;
+    border-bottom-left-radius: 0; border-bottom-right-radius: 0;
 }}
 QWidget#MainTabs {{ background: transparent; }}
 QTabWidget#MainTabs::pane {{ border: none; background: transparent; }}
@@ -296,9 +291,9 @@ def title_bar_qss_for(mode="light"):
     c = palette_for(mode)
     return f"""
 QWidget#TitleBar {{
-    background: qlineargradient(x1:0,y1:0,x2:1,y2:0, stop:0 {c['PANEL']}, stop:1 {c['PANEL_HI']});
+    background: {c['PANEL']};
     border-bottom: 1px solid {c['BORDER']};
-    border-top-left-radius: 22px; border-top-right-radius: 22px;
+    border-top-left-radius: 0; border-top-right-radius: 0;
 }}
 QLabel#TitleText {{ color: {c['TEXT']}; font-size: 13px; font-weight: 800; }}
 QLabel#TitleVer {{ color: {c['TEXT_DIM']}; font-size: 10px; }}
