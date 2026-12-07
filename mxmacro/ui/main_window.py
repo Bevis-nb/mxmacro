@@ -1994,6 +1994,10 @@ class MainWindow(QMainWindow):
                 selection = self.table_flow.selectionModel()
                 index = self.table_flow.model().index(row, 0)
                 modifiers = event.modifiers()
+                trace = getattr(self, "_flow_selection_trace", None)
+                if trace is not None:
+                    trace.append((row, type(watched).__name__, bool(modifiers & Qt.ControlModifier),
+                                  self._selected_table_rows(self.table_flow), "before"))
                 if modifiers & Qt.ShiftModifier and selection.currentIndex().isValid():
                     anchor = selection.currentIndex().row()
                     area = QItemSelection(self.table_flow.model().index(min(anchor, row), 0),
@@ -2004,6 +2008,9 @@ class MainWindow(QMainWindow):
                 else:
                     selection.select(index, QItemSelectionModel.ClearAndSelect | QItemSelectionModel.Rows)
                 selection.setCurrentIndex(index, QItemSelectionModel.NoUpdate)
+                if trace is not None:
+                    trace.append((row, type(watched).__name__, bool(modifiers & Qt.ControlModifier),
+                                  self._selected_table_rows(self.table_flow), "after"))
         return super().eventFilter(watched, event)
 
     def _resize_flow_columns(self):

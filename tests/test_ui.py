@@ -738,6 +738,7 @@ def test_flow_widget_multiselect_delete_and_group_move():
     first = win.table_flow.cellWidget(0, 2).lineEdit()
     third = win.table_flow.cellWidget(2, 2).lineEdit()
     seen = []
+    win._flow_selection_trace = []
     class Spy(QObject):
         def eventFilter(self, watched, event):
             if event.type() == QEvent.MouseButtonPress:
@@ -750,7 +751,7 @@ def test_flow_widget_multiselect_delete_and_group_move():
     QTest.mouseClick(first, Qt.LeftButton)
     QTest.mouseClick(third, Qt.LeftButton, Qt.ControlModifier)
     selected = win._selected_table_rows(win.table_flow)
-    assert selected == [0, 2], f"widget clicks selected {selected}; events={seen}; visible={first.isVisible(), third.isVisible()}"
+    assert selected == [0, 2], f"selected {selected}; events={seen}; trace={win._flow_selection_trace}"
     win._delete_flow_step()
     targets = [step["target"] for step in win._flow_steps_from_table()]
     assert targets == ["B", "D", "E"], f"after delete: {targets}"
