@@ -9,7 +9,7 @@ from unittest.mock import patch
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-from PySide6.QtCore import Qt  # noqa: E402
+from PySide6.QtCore import Qt, QObject, QEvent  # noqa: E402
 from PySide6.QtTest import QTest  # noqa: E402
 from PySide6.QtWidgets import (QApplication, QGroupBox, QHeaderView, QPlainTextEdit,
                                QScrollArea, QSpinBox, QTabWidget, QDialog, QPushButton, QAbstractSpinBox,
@@ -737,10 +737,20 @@ def test_flow_widget_multiselect_delete_and_group_move():
     assert win.table_flow.selectionMode() == QAbstractItemView.ExtendedSelection
     first = win.table_flow.cellWidget(0, 2).lineEdit()
     third = win.table_flow.cellWidget(2, 2).lineEdit()
+    seen = []
+    class Spy(QObject):
+        def eventFilter(self, watched, event):
+            if event.type() == QEvent.MouseButtonPress:
+                seen.append((watched.property("flowSelectionRow"), type(watched).__name__,
+                             bool(event.modifiers() & Qt.ControlModifier)))
+            return False
+    spy = Spy()
+    for widget in (first, third, win.table_flow.cellWidget(0, 2), win.table_flow.cellWidget(2, 2)):
+        widget.installEventFilter(spy)
     QTest.mouseClick(first, Qt.LeftButton)
     QTest.mouseClick(third, Qt.LeftButton, Qt.ControlModifier)
     selected = win._selected_table_rows(win.table_flow)
-    assert selected == [0, 2], f"widget clicks selected {selected}, expected [0, 2]"
+    assert selected == [0, 2], f"widget clicks selected {selected}; events={seen}; visible={first.isVisible(), third.isVisible()}"
     win._delete_flow_step()
     targets = [step["target"] for step in win._flow_steps_from_table()]
     assert targets == ["B", "D", "E"], f"after delete: {targets}"
