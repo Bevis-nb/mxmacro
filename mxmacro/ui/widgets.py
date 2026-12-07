@@ -2,10 +2,11 @@
 from __future__ import annotations
 
 import datetime
+import math
 import os
 
 from PySide6.QtCore import Qt, Signal, QPoint, QSize, QEvent
-from PySide6.QtGui import QColor, QFont, QPainter, QPainterPath, QPixmap, QMouseEvent, QPen
+from PySide6.QtGui import QColor, QFont, QIcon, QPainter, QPainterPath, QPixmap, QMouseEvent, QPen
 from PySide6.QtWidgets import (
     QHBoxLayout, QLabel, QPushButton, QSizeGrip, QVBoxLayout, QWidget,
     QPlainTextEdit, QFrame, QAbstractSpinBox, QSpinBox, QToolButton,
@@ -13,6 +14,55 @@ from PySide6.QtWidgets import (
 
 from .theme import TITLE_BAR_QSS, palette_for, title_bar_qss_for
 from ..engine import BTN_LEFT, BTN_MIDDLE, BTN_RIGHT, BTN_X1, BTN_X2
+
+
+def navigation_icon(name, color):
+    """Draw font-independent filled navigation icons at high DPI."""
+    path = QPainterPath()
+    path.setFillRule(Qt.OddEvenFill)
+    if name == "home":
+        path.moveTo(2, 10.5)
+        path.lineTo(12, 2)
+        path.lineTo(22, 10.5)
+        path.lineTo(19.5, 10.5)
+        path.lineTo(19.5, 21)
+        path.lineTo(4.5, 21)
+        path.lineTo(4.5, 10.5)
+        path.closeSubpath()
+        path.addRoundedRect(10, 14, 4, 7, 0.5, 0.5)
+    elif name == "program":
+        path.addRoundedRect(3.5, 2.5, 17, 19, 2.5, 2.5)
+        for y in (7, 11, 15):
+            path.addRoundedRect(7, y, 2, 2, 0.5, 0.5)
+            path.addRoundedRect(10.5, y, 6.5, 2, 0.5, 0.5)
+    elif name == "settings":
+        # Twelve solid teeth around a circular centre, with a cut-out hub.
+        for i in range(48):
+            angle = 2 * math.pi * i / 48 - math.pi / 2
+            radius = 10.5 if i % 4 in (1, 2) else 8.7
+            x, y = 12 + radius * math.cos(angle), 12 + radius * math.sin(angle)
+            if i == 0:
+                path.moveTo(x, y)
+            else:
+                path.lineTo(x, y)
+        path.closeSubpath()
+        path.addEllipse(8.5, 8.5, 7, 7)
+    elif name == "about":
+        path.addEllipse(2.5, 2.5, 19, 19)
+        path.addEllipse(10.8, 6.5, 2.4, 2.4)
+        path.addRoundedRect(10.8, 10.2, 2.4, 7.2, 0.8, 0.8)
+    else:
+        raise ValueError(f"unknown navigation icon: {name}")
+    pixmap = QPixmap(48, 48)
+    pixmap.setDevicePixelRatio(2)
+    pixmap.fill(Qt.transparent)
+    painter = QPainter(pixmap)
+    painter.setRenderHint(QPainter.Antialiasing)
+    painter.setPen(Qt.NoPen)
+    painter.setBrush(QColor(color))
+    painter.drawPath(path)
+    painter.end()
+    return QIcon(pixmap)
 
 
 class NumericInput(QFrame):
@@ -367,12 +417,32 @@ class HotkeyBox(QWidget):
         self.display.setMinimumWidth(140)
         lay.addWidget(self.display, 1)
         self.btn = QPushButton("捕获")
-        self.btn.setFixedWidth(52)
+        self.btn.setAccessibleName("捕获触发热键")
+        self.btn.installEventFilter(self)
+        self._update_capture_width()
         lay.addWidget(self.btn)
 
         self._capturing = False
         self.value = 0
         self.btn.clicked.connect(self._start_capture)
+
+    def _update_capture_width(self):
+        # Include both states and the stylesheet's horizontal padding. The
+        # font-dependent floor also works with larger system fonts / DPI.
+        metrics = self.btn.fontMetrics()
+        width = max(72, max(metrics.horizontalAdvance(text) for text in ("捕获", "按…")) + 36)
+        if self.btn.minimumWidth() != width:
+            self.btn.setMinimumWidth(width)
+
+    def changeEvent(self, event):
+        super().changeEvent(event)
+        if hasattr(self, "btn") and event.type() in (QEvent.FontChange, QEvent.ApplicationFontChange, QEvent.StyleChange):
+            self._update_capture_width()
+
+    def eventFilter(self, watched, event):
+        if watched is self.btn and event.type() in (QEvent.FontChange, QEvent.ApplicationFontChange, QEvent.StyleChange):
+            self._update_capture_width()
+        return super().eventFilter(watched, event)
 
     def _start_capture(self):
         self._capturing = True

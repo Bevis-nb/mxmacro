@@ -34,8 +34,8 @@ from ..programs import (
 )
 from ..trigger import ActionType, Binding, Gesture, TriggerManager, as_gesture, is_mouse_binding
 from ..tray import make_icon
-from .theme import ERR, OK, WARN, qss_for
-from .widgets import FlowDelayInput, NumericInput, HotkeyBox, LabeledSlider, LogView, MouseDiagram, StatusDot, TitleBar
+from .theme import ERR, OK, WARN, palette_for, qss_for
+from .widgets import FlowDelayInput, NumericInput, HotkeyBox, LabeledSlider, LogView, MouseDiagram, StatusDot, TitleBar, navigation_icon
 
 
 CHANNEL_ITEMS = [
@@ -385,9 +385,12 @@ class MainWindow(QMainWindow):
         layout.addSpacing(12)
 
         self.nav_buttons = []
-        nav_items = (("⌂", "首页"), ("▤", "宏编程"), ("⚙", "设置"), ("ⓘ", "关于"))
+        nav_items = (("home", "首页"), ("program", "宏编程"), ("settings", "设置"), ("about", "关于"))
         for index, (icon, label) in enumerate(nav_items):
-            button = QPushButton(icon)
+            button = QPushButton()
+            button.setProperty("navIcon", icon)
+            button.setAccessibleName(label)
+            button.setIconSize(QSize(24, 24))
             button.setObjectName("NavButton")
             button.setCheckable(True)
             button.setFixedSize(44, 44)
@@ -416,6 +419,13 @@ class MainWindow(QMainWindow):
             self.lbl_page_subtitle.setText(subtitle)
         for page, button in enumerate(self.nav_buttons):
             button.setChecked(page == index)
+        self._update_navigation_icons()
+
+    def _update_navigation_icons(self):
+        color = palette_for(self.theme_mode)["TEXT"]
+        for button in self.nav_buttons:
+            button.setIcon(navigation_icon(button.property("navIcon"),
+                                           "#FFFFFF" if button.isChecked() else color))
 
     def _build_home_page(self):
         page = QWidget()
@@ -718,6 +728,8 @@ class MainWindow(QMainWindow):
         self.hk_program.captured.connect(self._on_program_hotkey_changed)
         grid.addWidget(self.hk_program, 1, 1)
         self.combo_program_gesture = QComboBox()
+        self.combo_program_gesture.setSizeAdjustPolicy(QComboBox.AdjustToContents)
+        self.combo_program_gesture.setMinimumWidth(88)
         for text, gesture in PROGRAM_GESTURE_ITEMS:
             self.combo_program_gesture.addItem(text, gesture)
         self.combo_program_gesture.currentIndexChanged.connect(self._program_binding_field_changed)
@@ -1073,6 +1085,7 @@ class MainWindow(QMainWindow):
         if app is not None:
             app.setStyleSheet(qss_for(self.theme_mode))
         self.title_bar.set_theme(self.theme_mode)
+        self._update_navigation_icons()
         if self.log_view is not None:
             self.log_view.set_theme(self.theme_mode)
         if hasattr(self, "mouse_diagram"):

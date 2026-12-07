@@ -1146,3 +1146,61 @@ def test_record_timeline_embedded_controls_support_multiselect():
     win.program_editor_dialog.reject()
     win.close()
     shutil.rmtree(tmp, ignore_errors=True)
+
+
+def test_capture_buttons_fit_both_labels_at_large_font_size():
+    from PySide6.QtGui import QFont
+    win, _, tmp = make_window()
+    win.program_editor_dialog.resize(704, 520)
+    win.program_editor_dialog.show()
+    QApplication.processEvents()
+    for box in (win.hk_program, win.detail_hotkey):
+        font = QFont(box.btn.font())
+        font.setPointSize(20)
+        box.btn.setFont(font)
+        QApplication.processEvents()
+        metrics = box.btn.fontMetrics()
+        assert box.btn.minimumWidth() >= max(metrics.horizontalAdvance("捕获"),
+                                             metrics.horizontalAdvance("按…")) + 30
+        assert box.btn.maximumWidth() > box.btn.minimumWidth()
+        box._start_capture()
+        assert box.btn.text() == "按…"
+        QTest.keyClick(box, Qt.Key_A)
+        assert box.value == ord("A") and box.btn.text() == "捕获"
+    assert win.combo_program_gesture.minimumWidth() >= 88
+    assert win.combo_program_gesture.width() >= win.combo_program_gesture.fontMetrics().horizontalAdvance("点击") + 30
+    win.program_editor_dialog.reject()
+    win.close()
+    shutil.rmtree(tmp, ignore_errors=True)
+
+
+def test_filled_navigation_icons_follow_page_and_theme():
+    from PySide6.QtGui import QColor
+    from mxmacro.ui.theme import palette_for
+    win, _, tmp = make_window()
+    buttons = win.nav_buttons
+    assert [b.accessibleName() for b in buttons] == ["首页", "宏编程", "设置", "关于"]
+    assert [b.property("navIcon") for b in buttons] == ["home", "program", "settings", "about"]
+    assert all(b.text() == "" and not b.icon().isNull() for b in buttons)
+
+    def opaque_color(button):
+        image = button.icon().pixmap(24, 24).toImage()
+        for y in range(image.height()):
+            for x in range(image.width()):
+                color = image.pixelColor(x, y)
+                if color.alpha() == 255:
+                    return color.name()
+        raise AssertionError("icon has no solid pixels")
+
+    assert buttons[0].isChecked()
+    assert opaque_color(buttons[0]) == QColor("white").name()
+    assert opaque_color(buttons[1]) == QColor(palette_for("light")["TEXT"]).name()
+    buttons[2].click()
+    assert win.tabs.currentIndex() == 2 and buttons[2].isChecked()
+    assert opaque_color(buttons[2]) == QColor("white").name()
+    win._toggle_theme()
+    assert opaque_color(buttons[2]) == QColor("white").name()
+    assert opaque_color(buttons[1]) == QColor(palette_for("dark")["TEXT"]).name()
+    win._toggle_theme()
+    win.close()
+    shutil.rmtree(tmp, ignore_errors=True)
