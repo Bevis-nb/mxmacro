@@ -12,7 +12,7 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from PySide6.QtCore import Qt  # noqa: E402
 from PySide6.QtTest import QTest  # noqa: E402
 from PySide6.QtWidgets import (QApplication, QGroupBox, QHeaderView, QPlainTextEdit,
-                               QScrollArea, QSpinBox, QTabWidget, QDialog, QPushButton, QAbstractSpinBox,
+                               QScrollArea, QSpinBox, QDoubleSpinBox, QTabWidget, QDialog, QPushButton, QAbstractSpinBox,
                                QAbstractItemView, QMessageBox,
                                QTableWidgetItem)  # noqa: E402
 
@@ -686,8 +686,10 @@ def test_record_preview_and_save():
     eng._rec = sample_events()
     win._fill_preview()
     win.macro_events = list(win.recorded_events)
+    win._fill_editor_table()
     assert win.table_rec.rowCount() == 46
 
+    win.chk_merge.setChecked(True)
     win.save_macro()
     # 压缩：40 条移动里 1px 间隔的会被合并
     assert 0 < len(win.macro_events) < 46
@@ -821,12 +823,14 @@ def test_editor_timeline_edit():
     eng._rec = sample_events()
     win._fill_preview()
     win.macro_events = list(win.recorded_events)
+    win._fill_editor_table()
     win.save_macro()
     win.load_macro("m1")
     assert win.table_edit.rowCount() == len(win.macro_events)
 
-    it = win.table_edit.item(3, 1)
-    it.setText("250.0")
+    spins = win.table_edit.cellWidget(3, 3).findChildren(QDoubleSpinBox)
+    spins[0].setValue(250.0)
+    assert win._timeline_apply()
     # 第 4 步时间 = 第 3 步时间 + 250ms
     assert win.macro_events[3].t_us - win.macro_events[2].t_us == 250000
 
@@ -1083,3 +1087,62 @@ if __name__ == "__main__":
         fn()
         print(f"PASS {fn.__name__}")
     print(f"\n{len(fns)} 项全部通过")
+
+
+def test_record_timeline_flow_controls_edit_save_reload_and_validate():
+    from mxmacro.engine import EV_KEY_DOWN, EV_KEY_UP, FLAG_RANDOM_DELAY
+    win, eng, tmp = make_window()
+    win.create_program('timeline_flow', 'record')
+    original = [MxEvent.from_dict({'type': EV_MOUSE_MOVE, 'flags': FLAG_ABSOLUTE,
+                                   'a': 121, 'b': 456, 't_us': 12345}),
+                MxEvent.from_dict({'type': EV_MOUSE_DOWN, 'a': BTN_LEFT, 't_us': 54321})]
+    win.macro_events = original
+    win.recorded_events = list(original)
+    win._fill_editor_table()
+    assert win.save_macro()
+    win.load_macro('timeline_flow')
+    assert [e.to_dict() for e in win.macro_events] == [e.to_dict() for e in original]
+    assert win.table_edit.cellWidget(0, 1).currentData() == 'absolute_move'
+    assert win.table_edit.cellWidget(0, 2).currentText() == '121,456'
+    action = win.table_edit.cellWidget(1, 1)
+    action.setCurrentIndex(action.findData('key_press'))
+    win.table_edit.cellWidget(1, 2).setEditText('Q')
+    spins = win.table_edit.cellWidget(1, 3).findChildren(QDoubleSpinBox)
+    spins[0].setValue(10)
+    spins[1].setValue(30)
+    assert win.save_macro()
+    win.load_macro('timeline_flow')
+    events = win.macro_events
+    assert events[0].to_dict() == original[0].to_dict()
+    assert (events[1].type, events[1].a, events[1].b, events[1].flags) == (EV_SLEEP, 10000, 30000, FLAG_RANDOM_DELAY)
+    assert [(e.type, e.a) for e in events[2:]] == [(EV_KEY_DOWN, ord('Q')), (EV_KEY_UP, ord('Q'))]
+    action = win.table_edit.cellWidget(2, 1)
+    action.setCurrentIndex(action.findData('key_down'))
+    win.table_edit.cellWidget(2, 2).setEditText('左键')
+    with patch.object(QMessageBox, 'warning') as warning:
+        assert not win.save_macro()
+    assert '第 3 步' in warning.call_args.args[2]
+    assert win.store.load_program(win.profile.name, 'timeline_flow')['events'][2].a == ord('Q')
+    win.close()
+    shutil.rmtree(tmp, ignore_errors=True)
+
+
+def test_record_timeline_embedded_controls_support_multiselect():
+    win, _, tmp = make_window()
+    win.macro_events = [MxEvent.from_dict({'type': EV_MOUSE_DOWN, 'a': 1, 't_us': i * 1000})
+                        for i in range(1, 4)]
+    win._fill_editor_table()
+    win.macro_mode_tabs.setCurrentIndex(1)
+    win.record_detail_tabs.setCurrentIndex(1)
+    win.program_editor_dialog.show()
+    QApplication.processEvents()
+    first = win.table_edit.cellWidget(0, 2).lineEdit()
+    third = win.table_edit.cellWidget(2, 2).lineEdit()
+    QTest.mouseClick(first, Qt.LeftButton)
+    QTest.mouseClick(third, Qt.LeftButton, Qt.ControlModifier)
+    assert win._selected_table_rows(win.table_edit) == [0, 2]
+    win._del_step()
+    assert len(win.macro_events) == 1 and win.macro_events[0].t_us == 2000
+    win.program_editor_dialog.reject()
+    win.close()
+    shutil.rmtree(tmp, ignore_errors=True)

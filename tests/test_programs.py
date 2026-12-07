@@ -190,3 +190,39 @@ if __name__ == "__main__":
         test()
         print(f"PASS {test.__name__}")
     print(f"\n{len(tests)} 项全部通过")
+
+
+def test_record_timeline_preserves_microseconds_coordinates_and_original_fields():
+    from mxmacro.engine import EV_MOUSE_MOVE, EV_MOUSE_DOWN, FLAG_ABSOLUTE, MxEvent
+    from mxmacro.timeline import timeline_rows, compile_timeline
+    events = [MxEvent.from_dict(d) for d in [
+        {'type': EV_MOUSE_MOVE, 'flags': FLAG_ABSOLUTE, 'a': 123, 'b': 456, 't_us': 12345},
+        {'type': EV_SLEEP, 'a': 5123, 't_us': 12500},
+        {'type': EV_MOUSE_DOWN, 'a': 1, 't_us': 23456},
+    ]]
+    assert [e.to_dict() for e in compile_timeline(timeline_rows(events))] == [e.to_dict() for e in events]
+
+
+def test_record_timeline_compiles_actions_random_delays_and_validates():
+    from mxmacro.engine import EV_MOUSE_DOWN, EV_MOUSE_UP, EV_SLEEP, FLAG_RANDOM_DELAY, MxEvent
+    from mxmacro.timeline import timeline_rows, compile_timeline
+    rows = timeline_rows([MxEvent.from_dict({'type': EV_MOUSE_DOWN, 'a': 1, 't_us': 12345})])
+    rows[0].update(action='mouse_click', target='右键', min_us=10000, max_us=30000)
+    out = compile_timeline(rows)
+    assert [(e.type, e.a, e.b, e.flags, e.t_us) for e in out] == [
+        (EV_SLEEP, 10000, 30000, FLAG_RANDOM_DELAY, 0),
+        (EV_MOUSE_DOWN, 2, 0, 0, 0), (EV_MOUSE_UP, 2, 0, 0, 0)]
+    rows[0].update(action='key_press', target='左键')
+    try:
+        compile_timeline(rows)
+    except ValueError as error:
+        assert '第 1 步' in str(error) and '鼠标按键' in str(error)
+    else:
+        assert False, 'invalid target must not be silently converted'
+    rows[0].update(action='mouse_click', target='左键', min_us=10500)
+    try:
+        compile_timeline(rows)
+    except ValueError as error:
+        assert '整数毫秒' in str(error)
+    else:
+        assert False, 'native random delay is millisecond-granular'

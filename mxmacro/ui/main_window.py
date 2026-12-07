@@ -21,9 +21,10 @@ from PySide6.QtWidgets import (
 from ..engine import (
     BTN_NAMES, BTN_X1, CH_AUTO, CH_LOGITECH, CH_SENDINPUT, CH_YJS, CHANNEL_NAMES,
     EV_KEY_DOWN, EV_KEY_UP, EV_MOUSE_DOWN, EV_MOUSE_MOVE, EV_MOUSE_UP,
-    EV_MOUSE_WHEEL, EV_SLEEP, MxEvent, EngineError, EngineUnavailable,
+    EV_MOUSE_WHEEL, EV_SLEEP, FLAG_ABSOLUTE, MxEvent, EngineError, EngineUnavailable,
 )
 from ..keys import LETTER_KEYS, describe, vk_name
+from ..timeline import timeline_rows, compile_timeline
 from ..profiles import Paths, Profile, ProfileStore, MacroInfo, WindowRule
 from ..script_engine import ScriptRunner, check_syntax
 from ..processes import running_process_names
@@ -860,7 +861,7 @@ class MainWindow(QMainWindow):
         self.btn_rec_stop.setEnabled(False)
         row.addWidget(self.btn_rec_stop)
         self.chk_merge = QCheckBox("保存时压缩连续移动")
-        self.chk_merge.setChecked(True)
+        self.chk_merge.setChecked(False)
         row.addWidget(self.chk_merge)
         self.lbl_rec_info = QLabel("未开始录制")
         self.lbl_rec_info.setObjectName("Hint")
@@ -1281,7 +1282,10 @@ class MainWindow(QMainWindow):
         lay.addLayout(head)
 
         self.table_edit = QTableWidget(0, 4)
-        self.table_edit.setHorizontalHeaderLabels(["#", "间隔/延时 (ms)", "类型", "参数"])
+        self.table_edit.setHorizontalHeaderLabels(["#", "操作", "目标 / 参数", "延迟范围 (ms)"])
+        self._timeline_selected_snapshot = set()
+        self._timeline_selection_anchor = None
+        self.table_edit.viewport().installEventFilter(self)
         self.table_edit.verticalHeader().setVisible(False)
         self.table_edit.setAlternatingRowColors(True)
         self.table_edit.setSelectionBehavior(QAbstractItemView.SelectRows)
@@ -1290,9 +1294,8 @@ class MainWindow(QMainWindow):
         hh = self.table_edit.horizontalHeader()
         hh.setSectionResizeMode(0, QHeaderView.ResizeToContents)
         hh.setSectionResizeMode(1, QHeaderView.ResizeToContents)
-        hh.setSectionResizeMode(2, QHeaderView.ResizeToContents)
-        hh.setSectionResizeMode(3, QHeaderView.Stretch)
-        self.table_edit.itemChanged.connect(self._on_edit_item_changed)
+        hh.setSectionResizeMode(2, QHeaderView.Stretch)
+        hh.setSectionResizeMode(3, QHeaderView.ResizeToContents)
         lay.addWidget(self.table_edit, 1)
 
         row = QHBoxLayout()
@@ -1306,7 +1309,7 @@ class MainWindow(QMainWindow):
         b_delay.clicked.connect(self._insert_sleep)
         row.addWidget(b_delay)
         row.addStretch(1)
-        hint = QLabel("双击「间隔」列可直接改时间轴；负值会被夹到 0")
+        hint = QLabel("操作前等待延迟范围；录制间隔保留微秒精度")
         hint.setObjectName("Hint")
         row.addWidget(hint)
         lay.addLayout(row)
@@ -1944,10 +1947,12 @@ class MainWindow(QMainWindow):
         out: list[MxEvent] = []
         last_move = None
         for ev in events:
-            if ev.type == EV_MOUSE_MOVE:
+            if ev.type == EV_MOUSE_MOVE and ev.flags & FLAG_ABSOLUTE:
                 if last_move is not None and abs(ev.a - last_move.a) + abs(ev.b - last_move.b) < 3:
                     continue
                 last_move = ev
+            else:
+                last_move = None
             out.append(ev)
         return out
 
@@ -1967,6 +1972,9 @@ class MainWindow(QMainWindow):
         if table is self.table_flow:
             self._flow_selected_snapshot = set(self._selected_table_rows(table))
             self._flow_selection_anchor = rows[0] if rows else None
+        elif table is self.table_edit:
+            self._timeline_selected_snapshot = set(self._selected_table_rows(table))
+            self._timeline_selection_anchor = rows[0] if rows else None
 
     @staticmethod
     def _move_selected_rows(values, rows, delta):
@@ -2021,6 +2029,28 @@ class MainWindow(QMainWindow):
                 self.table_flow.selectionModel().setCurrentIndex(
                     self.table_flow.model().index(row, 0), QItemSelectionModel.NoUpdate
                 )
+        elif hasattr(self, "table_edit") and watched is self.table_edit.viewport():
+            if event.type() in (QEvent.MouseButtonRelease, QEvent.KeyRelease):
+                self._timeline_selected_snapshot = set(self._selected_table_rows(self.table_edit))
+                self._timeline_selection_anchor = self.table_edit.currentRow()
+        elif (hasattr(self, "table_edit") and event.type() == QEvent.MouseButtonPress
+              and event.button() == Qt.LeftButton and watched.property("timelineSelectionRow") is not None):
+            row = int(watched.property("timelineSelectionRow"))
+            if 0 <= row < self.table_edit.rowCount():
+                selected = set(self._timeline_selected_snapshot)
+                modifiers = event.modifiers()
+                anchor = self._timeline_selection_anchor
+                if modifiers & Qt.ShiftModifier and anchor is not None and anchor >= 0:
+                    selected = set(range(min(anchor, row), max(anchor, row) + 1))
+                elif modifiers & Qt.ControlModifier:
+                    selected.symmetric_difference_update({row})
+                    anchor = row
+                else:
+                    selected, anchor = {row}, row
+                self._select_table_rows(self.table_edit, sorted(selected))
+                self._timeline_selection_anchor = anchor
+                self.table_edit.selectionModel().setCurrentIndex(
+                    self.table_edit.model().index(row, 0), QItemSelectionModel.NoUpdate)
         return super().eventFilter(watched, event)
 
     def _resize_flow_columns(self):
@@ -2824,10 +2854,9 @@ class MainWindow(QMainWindow):
             elif mode == "flow":
                 events = compile_flow_steps(flow_steps)
             else:
-                source_events = self.recorded_events or self.macro_events
-                if not source_events and self.engine.rec_count():
-                    source_events = self.engine.rec_events()
-                events = self._compress(source_events) if source_events else []
+                if not self._timeline_apply():
+                    return False
+                events = self._compress(self.macro_events) if self.macro_events else []
         except ValueError as e:
             self.log(f"流程保存失败：{e}", 0)
             QMessageBox.warning(dialog_parent, "流程无法保存", f"{e}\n\n请检查该行的操作和目标 / 参数。")
@@ -3094,7 +3123,9 @@ class MainWindow(QMainWindow):
             elif mode == "flow":
                 events = compile_flow_steps(flow_steps)
             else:
-                events = list(self.recorded_events or self.macro_events)
+                if not self._timeline_apply():
+                    return
+                events = list(self.macro_events)
         except ValueError as e:
             QMessageBox.warning(self, "导出失败", str(e))
             return
@@ -3142,7 +3173,9 @@ class MainWindow(QMainWindow):
             if mode == "flow":
                 events = compile_flow_steps(self._flow_steps_from_table())
             else:
-                events = list(self.recorded_events or self.macro_events)
+                if not self._timeline_apply():
+                    return
+                events = list(self.macro_events)
             if not events:
                 self.log("当前程序没有可播放的事件，请先录制或添加流程步骤。", 2)
                 return
@@ -3209,97 +3242,172 @@ class MainWindow(QMainWindow):
 
     # ==================================================================== 编辑器
     def _fill_editor_table(self):
-        self.table_edit.blockSignals(True)
-        self.table_edit.setRowCount(0)
-        prev_t = 0
-        from ..engine import EVENT_NAMES
-        for i, ev in enumerate(self.macro_events):
-            self.table_edit.insertRow(i)
-            self.table_edit.setItem(i, 0, QTableWidgetItem(str(i + 1)))
-            gap = ev.a / 1000.0 if ev.type == EV_SLEEP else (ev.t_us - prev_t) / 1000.0
-            prev_t = ev.t_us
-            it_delay = QTableWidgetItem(f"{gap:.1f}")
-            it_delay.setData(Qt.UserRole, i)
-            self.table_edit.setItem(i, 1, it_delay)
-            self.table_edit.setItem(i, 2, QTableWidgetItem(EVENT_NAMES.get(ev.type, str(ev.type))))
-            self.table_edit.setItem(i, 3, QTableWidgetItem(describe(ev)))
-        self.table_edit.blockSignals(False)
+        self._timeline_rows = timeline_rows(self.macro_events)
+        self._render_timeline()
 
-    def _on_edit_item_changed(self, item):
-        if item.column() != 1:
+    def _render_timeline(self):
+        self._timeline_selected_snapshot = set()
+        self._timeline_selection_anchor = None
+        self.table_edit.setRowCount(0)
+        for row, step in enumerate(self._timeline_rows):
+            self.table_edit.insertRow(row)
+            self.table_edit.setRowHeight(row, 54)
+            number = QTableWidgetItem(str(row + 1))
+            number.setFlags(number.flags() & ~Qt.ItemIsEditable)
+            self.table_edit.setItem(row, 0, number)
+            action = QComboBox()
+            action.setMinimumHeight(34)
+            for label, value in FLOW_ACTIONS:
+                action.addItem(label, value)
+            action.addItem("绝对移动（录制坐标）", "absolute_move")
+            if step["action"] == "raw":
+                action.addItem("原始事件（保留）", "raw")
+            action.setCurrentIndex(action.findData(step["action"]))
+            self.table_edit.setCellWidget(row, 1, action)
+            target = QComboBox()
+            target.setEditable(True)
+            target.setMinimumHeight(34)
+            target.setEditText(step["target"])
+            self.table_edit.setCellWidget(row, 2, target)
+            cell = QWidget()
+            cell.setObjectName("FlowDelayRange")
+            layout = QHBoxLayout(cell)
+            layout.setContentsMargins(4, 4, 4, 4)
+            layout.setSpacing(5)
+            spins = []
+            inputs = []
+            for label, value in (("最小延迟", step["min_us"]), ("最大延迟", step["max_us"])):
+                spin = QDoubleSpinBox()
+                spin.setDecimals(3)
+                spin.setRange(min(0, value / 1000), max(MAX_FLOW_DELAY_MS, value / 1000))
+                spin.setValue(value / 1000)
+                spin.setSingleStep(1)
+                spin.setMinimumWidth(92)
+                widget = NumericInput(spin, label, frame_name="FlowDelayInput", button_name="FlowStepButton")
+                if spins:
+                    layout.addWidget(QLabel("–"))
+                layout.addWidget(widget)
+                spins.append(spin)
+                inputs.append(widget)
+            self.table_edit.setCellWidget(row, 3, cell)
+            controls = [action, target, target.lineEdit(), cell]
+            for spin, widget in zip(spins, inputs):
+                controls.extend((spin, spin.lineEdit(), widget.up_button, widget.down_button))
+            for control in controls:
+                control.setProperty("timelineSelectionRow", row)
+                control.installEventFilter(self)
+            action.currentIndexChanged.connect(lambda _=0, r=row: self._update_timeline_row(r))
+            spins[0].valueChanged.connect(lambda value, maximum=spins[1]: maximum.setMinimum(value))
+            spins[1].setMinimum(spins[0].value())
+            self._update_timeline_row(row)
+
+    def _update_timeline_row(self, row):
+        action = self.table_edit.cellWidget(row, 1)
+        target = self.table_edit.cellWidget(row, 2)
+        if action is None or target is None:
             return
-        idx = item.data(Qt.UserRole)
-        if idx is None or idx >= len(self.macro_events):
-            return
+        current = action.currentData()
+        self._configure_flow_target(target, "move" if current == "absolute_move" else current)
+        target.setEnabled(current not in ("delay", "raw"))
+        if current == "absolute_move":
+            target.setToolTip("绝对屏幕坐标，例如 800,600")
+
+    def _timeline_from_table(self):
+        rows = []
+        for row, original in enumerate(self._timeline_rows):
+            action = self.table_edit.cellWidget(row, 1)
+            target = self.table_edit.cellWidget(row, 2)
+            cell = self.table_edit.cellWidget(row, 3)
+            spins = cell.findChildren(QDoubleSpinBox)
+            for spin in spins:
+                spin.interpretText()
+            step = dict(original)
+            step.update(action=action.currentData(), target=target.currentText().strip(),
+                        min_us=round(spins[0].value() * 1000), max_us=round(spins[1].value() * 1000))
+            rows.append(step)
+        return rows
+
+    def _timeline_apply(self):
         try:
-            ms = max(0.0, float(item.text()))
-        except ValueError:
-            return
-        if self.macro_events[idx].type == EV_SLEEP:
-            self.macro_events[idx].a = int(ms * 1000)
-        else:
-            # 重新计算时间轴：该步及之后统一平移
-            prev_t = self.macro_events[idx - 1].t_us if idx > 0 else 0
-            old = self.macro_events[idx].t_us
-            new_t = prev_t + int(ms * 1000)
-            delta = new_t - old
-            for j in range(idx, len(self.macro_events)):
-                self.macro_events[j].t_us += delta
-        self.recorded_events = list(self.macro_events)
-        self.engine.macro_set(self.macro_events)
-        self.log(f"第 {idx + 1} 步间隔改为 {ms:.1f} ms", 3)
+            rows = self._timeline_from_table()
+            events = compile_timeline(rows)
+        except ValueError as error:
+            parent = self.program_editor_dialog if self.program_editor_dialog.isVisible() else self
+            QMessageBox.warning(parent, "时间轴无法保存", f"{error}\n\n请检查该行的操作、目标和延迟。")
+            match = re.match(r"第 (\d+) 步", str(error))
+            if match:
+                self._select_table_rows(self.table_edit, [int(match.group(1)) - 1])
+            return False
+        self._timeline_rows = rows
+        self.macro_events = events
+        self.recorded_events = list(events)
+        self.engine.macro_set(events)
+        return True
 
     def _insert_sleep(self):
+        steps = self._timeline_from_table()
         row = self.table_edit.currentRow()
         idx = 0 if row < 0 else row + 1
-        ev = MxEvent()
-        ev.type = EV_SLEEP
-        ev.a = self.spin_delay.value() * 1000
-        ev.t_us = self.macro_events[idx - 1].t_us if idx > 0 else 0
-        self.macro_events.insert(idx, ev)
-        self.recorded_events = list(self.macro_events)
-        self.engine.macro_set(self.macro_events)
-        self._fill_editor_table()
-        self.log("已插入延时步骤", 3)
+        ev = MxEvent.from_dict({"type": EV_SLEEP, "a": self.spin_delay.value() * 1000})
+        steps.insert(idx, timeline_rows([ev])[0])
+        self._timeline_rows = steps
+        self._render_timeline()
+        self._select_table_rows(self.table_edit, [idx])
 
     def _add_step(self):
-        step = MxEvent()
-        step.type = EV_SLEEP
-        step.a = 50000
-        self.macro_events.append(step)
-        self.recorded_events = list(self.macro_events)
-        self.engine.macro_set(self.macro_events)
-        self._fill_editor_table()
+        steps = self._timeline_from_table()
+        row = self.table_edit.currentRow()
+        idx = len(steps) if row < 0 else row + 1
+        ev = MxEvent.from_dict({"type": EV_MOUSE_DOWN, "a": 1})
+        steps.insert(idx, timeline_rows([ev])[0])
+        self._timeline_rows = steps
+        self._render_timeline()
+        self._select_table_rows(self.table_edit, [idx])
 
     def _del_step(self):
         rows = self._selected_table_rows(self.table_edit)
         if not rows:
             return
-        for row in reversed(rows):
-            if row < len(self.macro_events):
-                del self.macro_events[row]
-        self.recorded_events = list(self.macro_events)
-        self.engine.macro_set(self.macro_events)
-        self._fill_editor_table()
-        if self.macro_events:
-            self._select_table_rows(self.table_edit, [min(rows[0], len(self.macro_events) - 1)])
+        steps = self._timeline_from_table()
+        # Preserve the time slots of remaining actions when removing a recorded
+        # action; explicit delay rows, in contrast, are removed completely.
+        carry_min = carry_max = 0
+        kept = []
+        for index, step in enumerate(steps):
+            if index in rows:
+                if step["action"] != "delay":
+                    carry_min += step["min_us"]
+                    carry_max += step["max_us"]
+                continue
+            if step["action"] != "delay":
+                step["min_us"] += carry_min
+                step["max_us"] += carry_max
+                carry_min = carry_max = 0
+            kept.append(step)
+        self._timeline_rows = kept
+        self._render_timeline()
+        if self._timeline_apply() and kept:
+            self._select_table_rows(self.table_edit, [min(rows[0], len(kept) - 1)])
 
     def _move_step(self, delta):
         rows = self._selected_table_rows(self.table_edit)
         if not rows:
             return
-        timestamps = [event.t_us for event in self.macro_events]
-        moved = self._move_selected_rows(self.macro_events, rows, delta)
-        # Moving actions changes their order, not the chronological timeline slots.
-        for event, timestamp in zip(self.macro_events, timestamps):
-            event.t_us = timestamp
-        self.recorded_events = list(self.macro_events)
-        self.engine.macro_set(self.macro_events)
-        self._fill_editor_table()
-        self._select_table_rows(self.table_edit, moved)
+        steps = self._timeline_from_table()
+        # The timeline slots stay in place as actions move, matching the
+        # existing recorded-event editor semantics.
+        slots = [(step["min_us"], step["max_us"]) for step in steps]
+        moved = self._move_selected_rows(steps, rows, delta)
+        for step, (minimum, maximum) in zip(steps, slots):
+            if step["action"] != "delay":
+                step["min_us"], step["max_us"] = minimum, maximum
+        self._timeline_rows = steps
+        self._render_timeline()
+        if self._timeline_apply():
+            self._select_table_rows(self.table_edit, moved)
 
     def _compress_events(self):
-        if not self.macro_events:
+        if not self._timeline_apply() or not self.macro_events:
             return
         n0 = len(self.macro_events)
         self.macro_events = self._compress(self.macro_events)
