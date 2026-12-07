@@ -23,7 +23,15 @@ jobs:
       - name: 运行测试
         env:
           QT_QPA_PLATFORM: offscreen
-        run: timeout 180 python -u tests/run_all.py
+        run: |
+          set +e
+          timeout 150 python -u tests/run_all.py > test-output.log 2>&1
+          status=$?
+          cat test-output.log
+          if [ "$status" -eq 124 ]; then
+            echo "::error::Timed out; $(grep '^START_TEST' test-output.log | tail -1)"
+          fi
+          exit "$status"
 
   native:
     runs-on: ubuntu-latest
