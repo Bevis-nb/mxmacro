@@ -1161,14 +1161,14 @@ def test_capture_buttons_fit_both_labels_at_large_font_size():
         QApplication.processEvents()
         metrics = box.btn.fontMetrics()
         assert box.btn.minimumWidth() >= max(metrics.horizontalAdvance("捕获"),
-                                             metrics.horizontalAdvance("按…")) + 30
-        assert box.btn.maximumWidth() > box.btn.minimumWidth()
+                                             metrics.horizontalAdvance("按…")) + 30, f"minimum={box.btn.minimumWidth()}, text={metrics.horizontalAdvance('捕获')}"
+        assert box.btn.maximumWidth() > box.btn.minimumWidth(), f"max={box.btn.maximumWidth()} min={box.btn.minimumWidth()}"
         box._start_capture()
         assert box.btn.text() == "按…"
         QTest.keyClick(box, Qt.Key_A)
-        assert box.value == ord("A") and box.btn.text() == "捕获"
+        assert box.value == ord("A") and box.btn.text() == "捕获", f"value={box.value} text={box.btn.text()}"
     assert win.combo_program_gesture.minimumWidth() >= 88
-    assert win.combo_program_gesture.width() >= win.combo_program_gesture.fontMetrics().horizontalAdvance("点击") + 30
+    assert win.combo_program_gesture.width() >= win.combo_program_gesture.fontMetrics().horizontalAdvance("点击") + 30, f"combo width={win.combo_program_gesture.width()}"
     win.program_editor_dialog.reject()
     win.close()
     shutil.rmtree(tmp, ignore_errors=True)

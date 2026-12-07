@@ -29,6 +29,7 @@ jobs:
                   print('PASS', name)
               except Exception as error:
                   traceback.print_exc()
-                  print(f'::error::{name}: {type(error).__name__}: {error}', flush=True)
+                  location = traceback.extract_tb(error.__traceback__)[-1]
+                  print(f'::error::{name}: {type(error).__name__}: {error}; line {location.lineno}: {location.line}', flush=True)
                   raise
           PY
