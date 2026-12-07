@@ -23,7 +23,6 @@ jobs:
       - name: 运行测试
         env:
           QT_QPA_PLATFORM: offscreen
-          MX_TEST_FILTER: test_flow_widget_multiselect_delete_and_group_move
         run: python tests/run_all.py
 
   native:

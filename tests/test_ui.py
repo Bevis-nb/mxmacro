@@ -745,6 +745,10 @@ def test_flow_widget_multiselect_delete_and_group_move():
     assert win._selected_table_rows(win.table_flow) == [0]
     QTest.mouseClick(third, Qt.LeftButton, Qt.ControlModifier)
     assert win._selected_table_rows(win.table_flow) == [0, 2]
+    win._select_table_rows(win.table_flow, [0])
+    QTest.mouseClick(third, Qt.LeftButton, Qt.ShiftModifier)
+    assert win._selected_table_rows(win.table_flow) == [0, 1, 2]
+    win._select_table_rows(win.table_flow, [0, 2])
     win._delete_flow_step()
     targets = [step["target"] for step in win._flow_steps_from_table()]
     assert targets == ["B", "D", "E"], f"after delete: {targets}"
@@ -763,8 +767,8 @@ def test_flow_widget_multiselect_delete_and_group_move():
 
 def test_timeline_and_window_rules_delete_selected_rows():
     win, eng, tmp = make_window()
-    win.macro_events = [MxEvent.from_dict({"type": EV_MOUSE_DOWN, "a": BTN_LEFT, "t_us": t})
-                        for t in (1000, 2000, 3000, 4000)]
+    win.macro_events = [MxEvent.from_dict({"type": EV_MOUSE_DOWN, "a": mask, "t_us": t})
+                        for mask, t in zip((1, 2, 4, 8), (1000, 2000, 3000, 4000))]
     win._fill_editor_table()
     assert win.table_edit.selectionMode() == QAbstractItemView.ExtendedSelection
     assert win.table_rec.selectionMode() == QAbstractItemView.ExtendedSelection
@@ -773,6 +777,10 @@ def test_timeline_and_window_rules_delete_selected_rows():
     assert [event.t_us for event in win.macro_events] == [2000, 4000]
     assert [event.t_us for event in win.recorded_events] == [2000, 4000]
     assert len(eng._macro) == 2
+    win._select_table_rows(win.table_edit, [0])
+    win._move_step(1)
+    assert [event.a for event in win.macro_events] == [8, 2]
+    assert [event.t_us for event in win.macro_events] == [2000, 4000]
 
     win.table_win.setRowCount(0)
     for name in ("a.exe", "b.exe", "c.exe", "d.exe"):
