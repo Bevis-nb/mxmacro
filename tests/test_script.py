@@ -136,3 +136,21 @@ if __name__ == "__main__":
         fn()
         print(f"PASS {fn.__name__}")
     print(f"\n{len(fns)} 项全部通过")
+
+
+def test_direct_engine_injection_reports_native_errors():
+    from types import SimpleNamespace
+    from mxmacro.engine import EngineError, MxEngine, MX_ERR_STATE, MX_ERR_DRIVER
+    engine = MxEngine.__new__(MxEngine)
+    engine._dll = SimpleNamespace(mx_move_r=lambda *_: MX_ERR_STATE,
+                                  mx_click=lambda *_: MX_ERR_DRIVER,
+                                  mx_key_press=lambda *_: 0)
+    for invoke, code in ((lambda: engine.move_r(1, 2), MX_ERR_STATE),
+                         (lambda: engine.click(), MX_ERR_DRIVER)):
+        try:
+            invoke()
+        except EngineError as error:
+            assert error.code == code
+        else:
+            raise AssertionError('injection errors must not be ignored')
+    assert engine.key_press(65) == 0

@@ -87,7 +87,9 @@ class AppContext:
     # ---------------- 动作 ----------------
     def _quit(self):
         self.win._really_quit = True
-        self.win.close()
+        if not self.win.close():
+            self.win._really_quit = False
+            return
         QApplication.quit()
 
     def _show_window(self):

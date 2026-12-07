@@ -240,3 +240,24 @@ if __name__ == "__main__":
         fn()
         print(f"PASS {fn.__name__}")
     print(f"\n{len(fns)} 项全部通过")
+
+
+def test_repeated_plain_taps_all_trigger_without_multi_click_binding():
+    r = Rig(Binding(key=-BTN_X1, gesture=Gesture.TAP, action=ActionType.RUN_SCRIPT,
+                    param='test_script'))
+    calls = []
+    r.tm.set_script_hook(lambda name: calls.append(name) or True)
+    for i in range(4):
+        r.press(90.0 + i * 0.1)
+        r.release(90.04 + i * 0.1)
+    assert calls == ['test_script'] * 4
+    assert r.fired == ['run_script'] * 4
+
+
+def test_script_trigger_failure_is_reported_as_error():
+    r = Rig(Binding(key=-BTN_X1, gesture=Gesture.TAP, action=ActionType.RUN_SCRIPT,
+                    param='broken'))
+    r.tm.set_script_hook(lambda _name: False)
+    r.press(91.0)
+    r.release(91.05)
+    assert r.fired == ['error']

@@ -8,6 +8,7 @@ import sys
 import time
 
 from PySide6.QtCore import Qt, QTimer, Signal, QSize, QUrl, QEvent, QItemSelectionModel
+from shiboken6 import isValid
 from PySide6.QtGui import QCursor, QDesktopServices, QKeySequence, QShortcut, QTextOption
 from PySide6.QtWidgets import (
     QApplication, QCheckBox, QComboBox, QDialog, QDoubleSpinBox,
@@ -176,6 +177,7 @@ class ProcessPickerDialog(QDialog):
 class MainWindow(QMainWindow):
     window_rules_changed = Signal(object)
     log_requested = Signal(int, str)
+    script_failed = Signal(str)
 
     def __init__(self, engine, store: ProfileStore, paths: Paths):
         super().__init__()
@@ -207,6 +209,7 @@ class MainWindow(QMainWindow):
         self.mouse_monitor_enabled = True
         self._driver_test_state = None
         self._script_runner: ScriptRunner | None = None
+        self._status_error_until = 0.0
         self._program_editor_trigger_state: bool | None = None
 
         self.setWindowTitle("MX Macro")
@@ -229,6 +232,7 @@ class MainWindow(QMainWindow):
         self._build_ui()
         self._apply_theme()
         self.log_requested.connect(self._append_log)
+        self.script_failed.connect(self._on_script_error)
         self.trigger.state_changed.connect(self._on_mouse_state_changed)
         self.trigger.poll_stats.connect(self._on_poll_stats)
         self._load_profile_into_ui()
@@ -1694,9 +1698,11 @@ class MainWindow(QMainWindow):
         self.lbl_hook.setText(f"钩子：{hook}")
         self.lbl_engine.setText(f"引擎：运行中 v{self.engine.version}")
         self.dot.set_color(OK if st.get("hook_ok") else WARN)
-        self.status_text.setText(
-            f"{CHANNEL_NAMES.get(ch, ch)} · 队列 {st.get('queue_used', 0)}"
-        )
+        if time.monotonic() >= self._status_error_until:
+            self.status_text.setText(
+                f"{CHANNEL_NAMES.get(ch, ch)} · 队列 {st.get('queue_used', 0)}"
+            )
+            self.status_text.setToolTip("")
         for key, label in self.perf_labels.items():
             val = st.get(key)
             if key == "hook_ok":
@@ -2007,13 +2013,21 @@ class MainWindow(QMainWindow):
             widget.installEventFilter(self)
 
     def eventFilter(self, watched, event):
-        if hasattr(self, "table_flow") and watched is self.table_flow.viewport():
+        # Qt may still deliver child destruction events while the window is
+        # being torn down. Python attributes can outlive their C++ widgets.
+        if not isValid(self) or not isValid(watched):
+            return False
+        flow = getattr(self, "table_flow", None)
+        timeline = getattr(self, "table_edit", None)
+        flow_alive = flow is not None and isValid(flow)
+        timeline_alive = timeline is not None and isValid(timeline)
+        if flow_alive and watched is flow.viewport():
             if event.type() == QEvent.Resize:
                 self._resize_flow_target_column()
             elif event.type() in (QEvent.MouseButtonRelease, QEvent.KeyRelease):
                 self._flow_selected_snapshot = set(self._selected_table_rows(self.table_flow))
                 self._flow_selection_anchor = self.table_flow.currentRow()
-        elif (hasattr(self, "table_flow") and event.type() == QEvent.MouseButtonPress
+        elif (flow_alive and event.type() == QEvent.MouseButtonPress
               and event.button() == Qt.LeftButton and watched.property("flowSelectionRow") is not None):
             row = int(watched.property("flowSelectionRow"))
             if 0 <= row < self.table_flow.rowCount():
@@ -2040,11 +2054,11 @@ class MainWindow(QMainWindow):
                 self.table_flow.selectionModel().setCurrentIndex(
                     self.table_flow.model().index(row, 0), QItemSelectionModel.NoUpdate
                 )
-        elif hasattr(self, "table_edit") and watched is self.table_edit.viewport():
+        elif timeline_alive and watched is timeline.viewport():
             if event.type() in (QEvent.MouseButtonRelease, QEvent.KeyRelease):
                 self._timeline_selected_snapshot = set(self._selected_table_rows(self.table_edit))
                 self._timeline_selection_anchor = self.table_edit.currentRow()
-        elif (hasattr(self, "table_edit") and event.type() == QEvent.MouseButtonPress
+        elif (timeline_alive and event.type() == QEvent.MouseButtonPress
               and event.button() == Qt.LeftButton and watched.property("timelineSelectionRow") is not None):
             row = int(watched.property("timelineSelectionRow"))
             if 0 <= row < self.table_edit.rowCount():
@@ -3202,12 +3216,7 @@ class MainWindow(QMainWindow):
             return False
         mode = program.get("mode", "record")
         if mode == "script":
-            source = program.get("source", "")
-            error = check_syntax(source)
-            if error:
-                self.log(f"脚本 {name} 语法错误：{error}", 0)
-                return False
-            return self._start_script_source(source, name)
+            return self._run_script_by_name(name)
         try:
             events = (compile_flow_steps(program.get("flow_steps", [])) if mode == "flow"
                       else list(program.get("events", [])))
@@ -3505,11 +3514,19 @@ class MainWindow(QMainWindow):
             self.engine, source,
             log=lambda msg: self.log(f"[脚本:{label}] {msg}", 1),
             on_done=lambda: self.log(f"脚本 {label} 执行完成", 3),
-            on_error=lambda error: self.log(f"[脚本:{label} 错误] {error}", 0),
+            on_error=lambda error: self.script_failed.emit(f"脚本 {label} 运行失败：{error}"),
         )
         self._script_runner.start()
         self.log(f"脚本 {label} 开始执行", 3)
         return True
+
+    def _on_script_error(self, message):
+        self.log(message, 0)
+        self.status_text.setText("脚本运行失败，请查看设置页日志")
+        self.status_text.setToolTip(message)
+        self._status_error_until = time.monotonic() + 8.0
+        if getattr(self, "osd", None) and self.chk_osd.isChecked():
+            self.osd.show_text(message, color="#CC4658")
 
     def _stop_script(self, wait_timeout=0.25):
         runner = self._script_runner
@@ -3543,6 +3560,9 @@ class MainWindow(QMainWindow):
             except OSError as e:
                 self.log(f"读取脚本 {name} 失败：{e}", 0)
                 return False
+        if not source.strip():
+            self.log(f"脚本 {name} 内容为空", 0)
+            return False
         error = check_syntax(source)
         if error:
             self.log(f"脚本 {name} 语法错误：{error}", 0)
@@ -3881,9 +3901,16 @@ class MainWindow(QMainWindow):
 
     # ==================================================================== 其它
     def _on_action_fired(self, kind, desc):
-        self.log(f"[触发] {kind} · {desc}", 3)
+        self.log(f"[触发] {kind} · {desc}", 0 if kind == "error" else 3)
+        if kind == "error":
+            self.status_text.setText("触发失败，请查看设置页日志")
+            self.status_text.setToolTip(desc)
+            self._status_error_until = time.monotonic() + 8.0
         if getattr(self, "osd", None) and self.chk_osd.isChecked():
-            self.osd.show_text(f"{kind}\n{desc}")
+            if kind == "error":
+                self.osd.show_text(f"触发失败\n{desc}", color="#CC4658")
+            else:
+                self.osd.show_text(f"{kind}\n{desc}")
 
     def _persist_app_settings(self):
         existing = self.store.load_settings()
@@ -3917,6 +3944,11 @@ class MainWindow(QMainWindow):
             e.ignore()
             self.hide()
             tray.notify("MX Macro", "已最小化到托盘，宏继续工作（End 不生效，右键托盘退出）")
+            return
+        # A script must stop before the native engine is released or shut down.
+        if not self._stop_script(wait_timeout=0.5):
+            e.ignore()
+            self.log("脚本尚未停止，请稍后再退出。", 0)
             return
         try:
             self.trigger.stop()

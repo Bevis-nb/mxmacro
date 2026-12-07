@@ -1,0 +1,43 @@
+name: Script and shutdown smoke
+on:
+  push:
+    branches: ["arena/**"]
+jobs:
+  smoke:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq libgl1 libegl1 libxkbcommon0 libxkbcommon-x11-0 libdbus-1-3 libfontconfig1 libxcb-cursor0
+          pip install --quiet PySide6
+      - name: Test trigger, script and shutdown
+        env:
+          QT_QPA_PLATFORM: offscreen
+        run: |
+          python -u - <<'PY'
+          import traceback
+          from tests import test_ui, test_trigger, test_script
+          cases = [(test_trigger, n) for n in dir(test_trigger) if n.startswith('test_')]
+          cases += [(test_script, 'test_direct_engine_injection_reports_native_errors')]
+          cases += [(test_ui, n) for n in (
+              'test_script_hotkey_runs_saved_source_and_repeated_taps',
+              'test_script_errors_are_not_reported_as_success',
+              'test_event_filter_tolerates_destroyed_tables',
+              'test_osd_repeated_fades_and_interrupted_fade_do_not_warn_or_hide_new_message',
+              'test_program_editor_pauses_running_jobs_and_restores_trigger_state',
+              'test_flow_widget_multiselect_delete_and_group_move',
+          )]
+          for module, name in cases:
+              try:
+                  getattr(module, name)()
+                  print('PASS', name)
+              except Exception as error:
+                  traceback.print_exc()
+                  location = traceback.extract_tb(error.__traceback__)[-1]
+                  print(f'::error::{name}: {type(error).__name__}: {error}; line {location.lineno}: {location.line}', flush=True)
+                  raise
+          PY

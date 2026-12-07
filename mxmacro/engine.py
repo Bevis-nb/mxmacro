@@ -485,31 +485,31 @@ class MxEngine:
 
     # ---------- 注入 ----------
     def move_r(self, dx, dy):
-        return self._dll.mx_move_r(int(dx), int(dy))
+        return self._check(self._dll.mx_move_r(int(dx), int(dy)), "mx_move_r")
 
     def move_to(self, x, y):
-        return self._dll.mx_move_to(int(x), int(y))
+        return self._check(self._dll.mx_move_to(int(x), int(y)), "mx_move_to")
 
     def btn_down(self, mask):
-        return self._dll.mx_btn_down(int(mask))
+        return self._check(self._dll.mx_btn_down(int(mask)), "mx_btn_down")
 
     def btn_up(self, mask):
-        return self._dll.mx_btn_up(int(mask))
+        return self._check(self._dll.mx_btn_up(int(mask)), "mx_btn_up")
 
     def click(self, mask=BTN_LEFT, count=1):
-        return self._dll.mx_click(int(mask), int(count))
+        return self._check(self._dll.mx_click(int(mask), int(count)), "mx_click")
 
     def wheel(self, delta):
-        return self._dll.mx_wheel(int(delta))
+        return self._check(self._dll.mx_wheel(int(delta)), "mx_wheel")
 
     def key_down(self, vk):
-        return self._dll.mx_key_down(int(vk))
+        return self._check(self._dll.mx_key_down(int(vk)), "mx_key_down")
 
     def key_up(self, vk):
-        return self._dll.mx_key_up(int(vk))
+        return self._check(self._dll.mx_key_up(int(vk)), "mx_key_up")
 
     def key_press(self, vk, count=1):
-        return self._dll.mx_key_press(int(vk), int(count))
+        return self._check(self._dll.mx_key_press(int(vk), int(count)), "mx_key_press")
 
     def release_all(self):
         return self._dll.mx_release_all()

@@ -1242,3 +1242,84 @@ def test_new_flow_starts_empty_and_existing_flow_is_preserved():
     assert win.table_flow.rowCount() == 0
     win.close()
     shutil.rmtree(tmp, ignore_errors=True)
+
+
+def test_script_hotkey_runs_saved_source_and_repeated_taps():
+    win, eng, tmp = make_window()
+    win.create_program('hotkey_script', 'script')
+    win.edit_program_script.setPlainText('down left\nup left\nkey q\n')
+    assert win.save_macro()
+    binding = win._program_binding('hotkey_script')
+    assert binding.enabled and binding.action == ActionType.RUN_SCRIPT
+    eng.calls.clear()
+    for i in range(3):
+        win.trigger._handle(MxEvent.from_dict({'type': EV_MOUSE_DOWN, 'a': BTN_X1}), now=10 + i * .1)
+        win.trigger._handle(MxEvent.from_dict({'type': EV_MOUSE_UP, 'a': BTN_X1}), now=10.04 + i * .1)
+        assert win._script_runner is not None
+        win._script_runner.join(timeout=3)
+        assert not win._script_runner.is_alive()
+    assert [c[0] for c in eng.calls if c[0] in ('btn_down', 'btn_up', 'key_press')] == [
+        'btn_down', 'btn_up', 'key_press'] * 3
+    assert [c[1] for c in eng.calls if c[0] == 'key_press'] == [(ord('Q'), 1)] * 3
+    win.close()
+    shutil.rmtree(tmp, ignore_errors=True)
+
+
+def test_script_errors_are_not_reported_as_success():
+    win, eng, tmp = make_window()
+    win.create_program('bad_script', 'script')
+    win.edit_program_script.setPlainText('unknown_command 1')
+    assert win.save_macro()
+    fired = []
+    win.trigger.action_fired.connect(lambda kind, desc: fired.append((kind, desc)))
+    win.trigger._handle(MxEvent.from_dict({'type': EV_MOUSE_DOWN, 'a': BTN_X1}), now=20.0)
+    win.trigger._handle(MxEvent.from_dict({'type': EV_MOUSE_UP, 'a': BTN_X1}), now=20.05)
+    win._script_runner.join(timeout=3)
+    QApplication.processEvents()
+    assert '脚本运行失败' in win.status_text.text()
+    assert 'unknown_command' in win.status_text.toolTip()
+    assert 'unknown_command' in win.log_view.toPlainText()
+    # An empty script cannot start and the trigger reports an error instead.
+    win.edit_program_script.setPlainText('')
+    assert win.save_macro()
+    win.trigger._handle(MxEvent.from_dict({'type': EV_MOUSE_DOWN, 'a': BTN_X1}), now=21.0)
+    win.trigger._handle(MxEvent.from_dict({'type': EV_MOUSE_UP, 'a': BTN_X1}), now=21.05)
+    assert fired[-1][0] == 'error'
+    assert '触发失败' in win.status_text.text()
+    assert '内容为空' in win.log_view.toPlainText()
+    win.close()
+    shutil.rmtree(tmp, ignore_errors=True)
+
+
+def test_event_filter_tolerates_destroyed_tables():
+    from PySide6.QtCore import QEvent
+    from shiboken6 import delete
+    win, _, tmp = make_window()
+    delete(win.table_flow)
+    # A surviving viewport can still receive destruction / resize events.
+    win.eventFilter(win.table_edit.viewport(), QEvent(QEvent.User))
+    delete(win.table_edit)
+    assert win.eventFilter(win, QEvent(QEvent.User)) is False
+    win.close()
+    shutil.rmtree(tmp, ignore_errors=True)
+
+
+def test_osd_repeated_fades_and_interrupted_fade_do_not_warn_or_hide_new_message():
+    import warnings
+    from mxmacro.osd import Osd
+    osd = Osd()
+    with warnings.catch_warnings():
+        warnings.simplefilter('error', RuntimeWarning)
+        osd.show_text('first', duration_ms=10000)
+        osd._fade_out()
+        osd.show_text('second', duration_ms=10000)
+        osd._anim.stop()
+        osd._anim.finished.emit()
+        assert osd.isVisible() and osd.label.text() == 'second'
+        osd._fade_out()
+        osd._anim.stop()
+        osd._anim.finished.emit()
+        assert not osd.isVisible()
+        osd.show_text('third', duration_ms=10000)
+        osd._fade_out()
+    osd.close()

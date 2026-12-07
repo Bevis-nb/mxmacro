@@ -364,20 +364,25 @@ class TriggerManager(QObject):
                 self._turbo_map.pop(key, None)
                 return
 
-            # 连击判定（600ms 内累加）
-            if now - st.last_tap_at <= 0.6:
-                st.tap_count += 1
-            else:
-                st.tap_count = 1
-            st.last_tap_at = now
-
-            if st.tap_count >= 3:
-                self._fire(rules, Gesture.TRIPLE_TAP, now)
+            # A plain click binding fires on every click. Only reserve the
+            # second/third click for multi-click gestures when such a rule is
+            # actually configured for this key and foreground window.
+            if not any(b.gesture in (Gesture.DOUBLE_TAP, Gesture.TRIPLE_TAP) for b in rules):
                 st.tap_count = 0
-            elif st.tap_count == 2:
-                self._fire(rules, Gesture.DOUBLE_TAP, now)
-            else:
                 self._fire(rules, Gesture.TAP, now)
+            else:
+                if now - st.last_tap_at <= self.double_ms / 1000.0:
+                    st.tap_count += 1
+                else:
+                    st.tap_count = 1
+                st.last_tap_at = now
+                if st.tap_count >= 3:
+                    self._fire(rules, Gesture.TRIPLE_TAP, now)
+                    st.tap_count = 0
+                elif st.tap_count == 2:
+                    self._fire(rules, Gesture.DOUBLE_TAP, now)
+                else:
+                    self._fire(rules, Gesture.TAP, now)
             self._turbo_map.pop(key, None)
 
         # 长按判定（按下期间）
@@ -472,7 +477,9 @@ class TriggerManager(QObject):
                 self.action_fired.emit("switch_profile", b.param)
             elif b.action == ActionType.RUN_SCRIPT:
                 ok = self._script_hook(b.param) if self._script_hook else False
-                self.action_fired.emit("run_script", f"{b.param} -> {ok}")
+                if not ok:
+                    raise RuntimeError(f"脚本 {b.param or '（未指定）'} 无法启动，请查看日志")
+                self.action_fired.emit("run_script", f"运行脚本 {b.param}")
             elif b.action == ActionType.ENGINE_TOGGLE:
                 self.set_enabled(not self.enabled)
                 self.action_fired.emit("engine_toggle",

@@ -39,6 +39,8 @@ class Osd(QWidget):
         self._anim = QPropertyAnimation(self._effect, b"opacity", self)
         self._anim.setDuration(220)
         self._anim.setEasingCurve(QEasingCurve.OutCubic)
+        self._fading_out = False
+        self._anim.finished.connect(self._on_animation_finished)
 
         self._hide_timer = QTimer(self)
         self._hide_timer.setSingleShot(True)
@@ -58,9 +60,10 @@ class Osd(QWidget):
         )
         self.adjustSize()
         self._place()
+        self._anim.stop()
+        self._fading_out = False
         self._effect.setOpacity(0.0)
         self.show()
-        self._anim.stop()
         self._anim.setStartValue(0.0)
         self._anim.setEndValue(1.0)
         self._anim.start()
@@ -84,11 +87,12 @@ class Osd(QWidget):
 
     def _fade_out(self):
         self._anim.stop()
+        self._fading_out = True
         self._anim.setStartValue(self._effect.opacity())
         self._anim.setEndValue(0.0)
-        try:
-            self._anim.finished.disconnect(self.hide)
-        except (RuntimeError, TypeError):
-            pass
-        self._anim.finished.connect(self.hide)
         self._anim.start()
+
+    def _on_animation_finished(self):
+        if self._fading_out:
+            self._fading_out = False
+            self.hide()
