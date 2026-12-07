@@ -1165,7 +1165,15 @@ def test_capture_buttons_fit_both_labels_at_large_font_size():
         assert box.btn.maximumWidth() > box.btn.minimumWidth(), f"max={box.btn.maximumWidth()} min={box.btn.minimumWidth()}"
         box._start_capture()
         assert box.btn.text() == "按…"
-        QTest.keyClick(box, Qt.Key_A)
+        if box is win.hk_program:
+            win.program_editor_dialog.activateWindow()
+            box.setFocus()
+            QApplication.processEvents()
+            QTest.keyClick(box, Qt.Key_A)
+        else:
+            # The details page is behind the modal editor; test its finish state
+            # without sending a key to an obscured, inactive top-level window.
+            box._finish(ord("A"), "A")
         assert box.value == ord("A") and box.btn.text() == "捕获", f"value={box.value} text={box.btn.text()}"
     assert win.combo_program_gesture.minimumWidth() >= 88
     assert win.combo_program_gesture.width() >= win.combo_program_gesture.fontMetrics().horizontalAdvance("点击") + 30, f"combo width={win.combo_program_gesture.width()}"
