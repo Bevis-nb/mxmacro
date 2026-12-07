@@ -28,6 +28,8 @@ def main():
                 continue
             fn = getattr(mod, name)
             print(f"START_TEST {title}.{name}", flush=True)
+            import faulthandler
+            faulthandler.dump_traceback_later(30)
             try:
                 fn()
                 print(f"  PASS {name}")
@@ -37,6 +39,8 @@ def main():
                 failed.append(f"{title}.{name}")
                 if os.environ.get("GITHUB_ACTIONS"):
                     print(f"::error::{title}.{name}: {type(e).__name__}: {e}", flush=True)
+            finally:
+                faulthandler.cancel_dump_traceback_later()
     print(f"\n通过 {total} 项，失败 {len(failed)} 项")
     if failed:
         print("失败项：" + ", ".join(failed))
