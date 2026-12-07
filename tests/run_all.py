@@ -23,13 +23,7 @@ def main():
     for title, mod in MODULES:
         print(f"\n===== {title} =====")
         for name in sorted(n for n in dir(mod) if n.startswith("test_")):
-            test_filter = os.environ.get("MX_TEST_FILTER", "")
-            if test_filter and test_filter not in name:
-                continue
             fn = getattr(mod, name)
-            print(f"START_TEST {title}.{name}", flush=True)
-            import faulthandler
-            faulthandler.dump_traceback_later(30)
             try:
                 fn()
                 print(f"  PASS {name}")
@@ -39,8 +33,6 @@ def main():
                 failed.append(f"{title}.{name}")
                 if os.environ.get("GITHUB_ACTIONS"):
                     print(f"::error::{title}.{name}: {type(e).__name__}: {e}", flush=True)
-            finally:
-                faulthandler.cancel_dump_traceback_later()
     print(f"\n通过 {total} 项，失败 {len(failed)} 项")
     if failed:
         print("失败项：" + ", ".join(failed))
