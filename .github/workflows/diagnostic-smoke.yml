@@ -22,10 +22,12 @@ jobs:
           import traceback
           from tests import test_ui, test_trigger, test_script
           cases = [(test_trigger, n) for n in dir(test_trigger) if n.startswith('test_')]
-          cases += [(test_script, 'test_direct_engine_injection_reports_native_errors')]
+          cases += [(test_script, n) for n in ('test_direct_engine_injection_reports_native_errors',
+                                             'test_sleep_tolerates_clock_passing_deadline_between_checks')]
           cases += [(test_ui, n) for n in (
               'test_script_hotkey_runs_saved_source_and_repeated_taps',
               'test_script_errors_are_not_reported_as_success',
+              'test_close_stops_running_script_before_engine_cleanup',
               'test_event_filter_tolerates_destroyed_tables',
               'test_osd_repeated_fades_and_interrupted_fade_do_not_warn_or_hide_new_message',
               'test_program_editor_pauses_running_jobs_and_restores_trigger_state',

@@ -1277,6 +1277,8 @@ def test_script_errors_are_not_reported_as_success():
     win._script_runner.join(timeout=3)
     QApplication.processEvents()
     assert '脚本运行失败' in win.status_text.text()
+    win._refresh_status()
+    assert '脚本运行失败' in win.status_text.text()
     assert 'unknown_command' in win.status_text.toolTip()
     assert 'unknown_command' in win.log_view.toPlainText()
     # An empty script cannot start and the trigger reports an error instead.
@@ -1323,3 +1325,15 @@ def test_osd_repeated_fades_and_interrupted_fade_do_not_warn_or_hide_new_message
         osd.show_text('third', duration_ms=10000)
         osd._fade_out()
     osd.close()
+
+
+def test_close_stops_running_script_before_engine_cleanup():
+    win, eng, tmp = make_window()
+    assert win._start_script_source('sleep 10000\nclick left', 'slow')
+    runner = win._script_runner
+    eng.calls.clear()
+    win.close()
+    assert not runner.is_alive()
+    assert not any(call[0] == 'click' for call in eng.calls)
+    assert any(call[0] == 'release_all' for call in eng.calls)
+    shutil.rmtree(tmp, ignore_errors=True)
