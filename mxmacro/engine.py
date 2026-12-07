@@ -68,7 +68,11 @@ EVENT_NAMES = {
 }
 
 FLAG_ABSOLUTE = 0x0001
-FLAG_RANDOM_DELAY = 0x0002
+FLAG_RANDOM_DELAY = 0x0002  # EV_SLEEP uses a/b as the random microsecond bounds
+
+# Keep AddDllDirectory handles alive for the process lifetime. Windows removes a
+# directory from the DLL search path when its handle is garbage-collected.
+_DLL_SEARCH_HANDLES = []
 
 BTN_LEFT = 0x01
 BTN_RIGHT = 0x02
@@ -190,22 +194,32 @@ class MxEngine:
     def _load(dll_dir: str | None):
         if sys.platform != "win32":
             raise EngineUnavailable("mxengine 仅支持 Windows")
+        project_root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
         if dll_dir is None:
-            here = os.path.dirname(os.path.abspath(__file__))
-            dll_dir = os.path.join(os.path.dirname(here), "native", "prebuilt")
+            dll_dir = os.path.join(project_root, "native", "prebuilt")
+        dll_dir = os.path.abspath(dll_dir)
+        driver_dir = os.path.join(project_root, "driver")
         bits = 64 if sys.maxsize > 2 ** 32 else 32
         name = f"mxengine{bits}.dll"
         path = os.path.join(dll_dir, name)
         if not os.path.exists(path):
             raise EngineUnavailable(f"找不到引擎: {path}")
-        # 依赖同目录的硬件驱动 DLL
+
+        # C++ 通道会通过 LoadLibraryW 再加载 km_lj.dll / msdk*.dll。
+        # 将两个目录都加入 Windows 搜索路径，兼容驱动 DLL 的附属依赖。
+        search_dirs = [dll_dir]
+        if os.path.isdir(driver_dir):
+            search_dirs.append(driver_dir)
         if hasattr(os, "add_dll_directory"):
-            try:
-                os.add_dll_directory(dll_dir)
-            except OSError:
-                pass
-        old = os.environ.get("PATH", "")
-        os.environ["PATH"] = dll_dir + os.pathsep + old
+            for directory in search_dirs:
+                try:
+                    _DLL_SEARCH_HANDLES.append(os.add_dll_directory(directory))
+                except OSError:
+                    pass
+        old_dirs = os.environ.get("PATH", "").split(os.pathsep)
+        norm_old = {os.path.normcase(os.path.abspath(p)) for p in old_dirs if p}
+        new_dirs = [p for p in search_dirs if os.path.normcase(p) not in norm_old]
+        os.environ["PATH"] = os.pathsep.join(new_dirs + [p for p in old_dirs if p])
         try:
             return ctypes.WinDLL(path)
         except OSError as e:
@@ -307,6 +321,34 @@ class MxEngine:
             return
         self._check(self._dll.mx_init(), "mx_init")
         self._started = True
+        try:
+            self._configure_bundled_driver_paths()
+        except Exception as exc:  # 驱动路径配置失败不应阻止 SendInput 降级使用
+            self._log_lines.append(f"[driver] bundled DLL 路径配置失败：{exc}")
+
+    def _configure_bundled_driver_paths(self):
+        """把仓库自带的驱动 DLL 绝对路径交给 C++，避免依赖启动工作目录。"""
+        root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+        driver_dir = os.path.join(root, "driver")
+        cfg = self.get_config()
+        changed = False
+        bundled = (
+            ("logitech_dll", "km_lj.dll"),
+            ("yjs_dll", f"msdk{64 if sys.maxsize > 2 ** 32 else 32}.dll"),
+        )
+        for field, filename in bundled:
+            path = os.path.join(driver_dir, filename)
+            if not os.path.isfile(path):
+                continue
+            encoded = os.path.abspath(path).encode("utf-8")
+            # MxConfig 中是 MAX_PATH 长度的 UTF-8 缓冲区，保留一个 NUL 结尾位。
+            if len(encoded) >= 260:
+                continue
+            if getattr(cfg, field) != encoded:
+                setattr(cfg, field, encoded)
+                changed = True
+        if changed:
+            self.set_config(cfg)
 
     def stop(self):
         if not self._started:
@@ -443,31 +485,31 @@ class MxEngine:
 
     # ---------- 注入 ----------
     def move_r(self, dx, dy):
-        return self._dll.mx_move_r(int(dx), int(dy))
+        return self._check(self._dll.mx_move_r(int(dx), int(dy)), "mx_move_r")
 
     def move_to(self, x, y):
-        return self._dll.mx_move_to(int(x), int(y))
+        return self._check(self._dll.mx_move_to(int(x), int(y)), "mx_move_to")
 
     def btn_down(self, mask):
-        return self._dll.mx_btn_down(int(mask))
+        return self._check(self._dll.mx_btn_down(int(mask)), "mx_btn_down")
 
     def btn_up(self, mask):
-        return self._dll.mx_btn_up(int(mask))
+        return self._check(self._dll.mx_btn_up(int(mask)), "mx_btn_up")
 
     def click(self, mask=BTN_LEFT, count=1):
-        return self._dll.mx_click(int(mask), int(count))
+        return self._check(self._dll.mx_click(int(mask), int(count)), "mx_click")
 
     def wheel(self, delta):
-        return self._dll.mx_wheel(int(delta))
+        return self._check(self._dll.mx_wheel(int(delta)), "mx_wheel")
 
     def key_down(self, vk):
-        return self._dll.mx_key_down(int(vk))
+        return self._check(self._dll.mx_key_down(int(vk)), "mx_key_down")
 
     def key_up(self, vk):
-        return self._dll.mx_key_up(int(vk))
+        return self._check(self._dll.mx_key_up(int(vk)), "mx_key_up")
 
     def key_press(self, vk, count=1):
-        return self._dll.mx_key_press(int(vk), int(count))
+        return self._check(self._dll.mx_key_press(int(vk), int(count)), "mx_key_press")
 
     def release_all(self):
         return self._dll.mx_release_all()

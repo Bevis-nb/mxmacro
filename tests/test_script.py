@@ -50,6 +50,14 @@ def test_send_combo():
     assert calls[0][1][0] == 0x11 and calls[2][1][0] == ord("A")
 
 
+def test_script_keyboard_commands_support_all_letters():
+    source = "\n".join(f"key {letter.lower()}" for letter in "ABCDEFGHIJKLMNOPQRSTUVWXYZ")
+    calls = run(source)
+    assert calls == [
+        ("key_press", (ord(letter), 1), {}) for letter in "ABCDEFGHIJKLMNOPQRSTUVWXYZ"
+    ]
+
+
 def test_mouse_commands():
     calls = run("move 10 -5\nmoveTo 300 400\nwheel -2")
     assert calls[0] == ("move_r", (10, -5), {})
@@ -109,9 +117,51 @@ def test_runner_thread():
     assert not errs, errs
 
 
+def test_runner_stop_is_not_lost_before_thread_initializes():
+    import threading
+    done = threading.Event()
+    e = FakeEngine()
+    runner = ScriptRunner(e, "click left", on_done=done.set)
+    runner.stop()
+    runner.start()
+    assert done.wait(3), "已停止的脚本线程没有结束"
+    runner.join(timeout=1)
+    assert not runner.is_alive()
+    assert not any(name == "click" for name, _, _ in e.calls)
+
+
 if __name__ == "__main__":
     fns = [v for k, v in sorted(globals().items()) if k.startswith("test_")]
     for fn in fns:
         fn()
         print(f"PASS {fn.__name__}")
     print(f"\n{len(fns)} 项全部通过")
+
+
+def test_direct_engine_injection_reports_native_errors():
+    from types import SimpleNamespace
+    from mxmacro.engine import EngineError, MxEngine, MX_ERR_STATE, MX_ERR_DRIVER
+    engine = MxEngine.__new__(MxEngine)
+    engine._dll = SimpleNamespace(mx_move_r=lambda *_: MX_ERR_STATE,
+                                  mx_click=lambda *_: MX_ERR_DRIVER,
+                                  mx_key_press=lambda *_: 0)
+    for invoke, code in ((lambda: engine.move_r(1, 2), MX_ERR_STATE),
+                         (lambda: engine.click(), MX_ERR_DRIVER)):
+        try:
+            invoke()
+        except EngineError as error:
+            assert error.code == code
+        else:
+            raise AssertionError('injection errors must not be ignored')
+    assert engine.key_press(65) == 0
+
+
+def test_sleep_tolerates_clock_passing_deadline_between_checks():
+    from unittest.mock import patch
+    interpreter = Interpreter(FakeEngine())
+    # The scheduler may advance beyond the deadline between the loop check
+    # and calculating the time to sleep; time.sleep must not receive a negative.
+    with patch('mxmacro.script_engine.time.perf_counter', side_effect=[0.0, 0.0005, 0.002]), \
+            patch('mxmacro.script_engine.time.sleep') as sleep:
+        interpreter._sleep(1)
+    sleep.assert_not_called()

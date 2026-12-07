@@ -22,11 +22,16 @@ from enum import Enum
 
 from PySide6.QtCore import QObject, QTimer, Qt, Signal
 
-from .engine import BTN_LEFT, BTN_RIGHT, BTN_MIDDLE, BTN_X1, BTN_X2
+from .engine import (
+    BTN_LEFT, BTN_RIGHT, BTN_MIDDLE, BTN_X1, BTN_X2,
+    EV_KEY_DOWN, EV_KEY_UP, EV_MOUSE_DOWN, EV_MOUSE_UP,
+)
 
 
 class Gesture(str, Enum):
-    TAP = "tap"                # 单击
+    TAP = "tap"                # 点击（按下后松开）
+    PRESS = "press"            # 按下瞬间
+    RELEASE = "key_release"    # 松开瞬间
     DOUBLE_TAP = "double"      # 双击
     TRIPLE_TAP = "triple"      # 三连击
     HOLD = "hold"              # 长按（超过 hold_ms 才算）
@@ -90,16 +95,21 @@ class Binding:
     loops: int = 1
     speed: float = 1.0
     param: str = ""                # send_keys 的按键串 / 配置文件名 / 脚本函数名
-    swallow: bool = True           # 是否屏蔽原按键，避免漏进游戏
+    swallow: bool = False          # 旧配置兼容字段；物理按键始终透传
     hold_ms: int = 350             # 长按判定阈值
     turbo_ms: int = 40             # 按住循环间隔
     enabled: bool = True
+    window_process: str = ""       # 仅在该进程前台时生效；空值表示不限
+    window_title: str = ""         # 标题关键字，可选
 
     def __post_init__(self):
         # PySide 的 combo.currentData() 可能返回普通 str，这里统一归一化
         self.gesture = as_gesture(self.gesture)
         self.action = as_action(self.action)
         self.key = int(self.key)
+        # `swallow` remains in the saved schema for backward compatibility,
+        # but original physical input is no longer blocked by program rules.
+        self.swallow = False
 
     def to_dict(self):
         return {
@@ -108,6 +118,7 @@ class Binding:
             "loops": self.loops, "speed": self.speed, "param": self.param,
             "swallow": self.swallow, "hold_ms": self.hold_ms,
             "turbo_ms": self.turbo_ms, "enabled": self.enabled,
+            "window_process": self.window_process, "window_title": self.window_title,
         }
 
     @staticmethod
@@ -120,10 +131,12 @@ class Binding:
             loops=int(d.get("loops", 1)),
             speed=float(d.get("speed", 1.0)),
             param=d.get("param", ""),
-            swallow=bool(d.get("swallow", True)),
+            swallow=bool(d.get("swallow", False)),
             hold_ms=int(d.get("hold_ms", 350)),
             turbo_ms=int(d.get("turbo_ms", 40)),
             enabled=bool(d.get("enabled", True)),
+            window_process=str(d.get("window_process", "") or ""),
+            window_title=str(d.get("window_title", "") or ""),
         )
 
 
@@ -160,7 +173,11 @@ class TriggerManager(QObject):
         self.double_ms = 600        # 连击判定窗口
         self._blocked_keys: set[int] = set()
         self._blocked_btns: set[int] = set()
+        self._suppressed_until_release: set[int] = set()
+        self.active_process = ""
+        self.active_title = ""
         self._script_hook = None      # 由主窗口注入：fn(name) -> bool
+        self._macro_hook = None       # 由主窗口注入：fn(name, loops, speed) -> bool
         self._profile_hook = None     # 由主窗口注入：fn(name)
         self._last_poll_us = 0.0
 
@@ -178,15 +195,60 @@ class TriggerManager(QObject):
         if self._timer.isActive():
             self._timer.start(self.poll_ms)
 
+    def set_enabled(self, enabled: bool):
+        enabled = bool(enabled)
+        if not enabled:
+            self._suppressed_until_release.update(
+                key for key, state in self.states.items() if state.is_down
+            )
+        self.enabled = enabled
+        # Never carry a half-finished hold/tap across a pause boundary.
+        self.states.clear()
+        self._pending_hold.clear()
+        self._turbo_map.clear()
+        self._sync_blocking()
+
     def set_script_hook(self, fn):
         self._script_hook = fn
+
+    def set_macro_hook(self, fn):
+        self._macro_hook = fn
 
     def set_profile_hook(self, fn):
         self._profile_hook = fn
 
+    def set_active_window(self, process: str, title: str):
+        process, title = str(process or ""), str(title or "")
+        if (process, title) == (self.active_process, self.active_title):
+            return
+        old_process = self.active_process.casefold()
+        old_scope = tuple(self._window_matches(binding) for binding in self.bindings)
+        self.active_process, self.active_title = process, title
+        new_scope = tuple(self._window_matches(binding) for binding in self.bindings)
+        # Never complete a gesture across processes; a title change only resets
+        # state if it actually changes which title-scoped rules are eligible.
+        if old_process != process.casefold() or old_scope != new_scope:
+            self.states.clear()
+            self._pending_hold.clear()
+            self._turbo_map.clear()
+        self._sync_blocking()
+
+    def _window_matches(self, binding: Binding) -> bool:
+        process = (binding.window_process or "").strip().casefold()
+        title = (binding.window_title or "").strip().casefold()
+        active_process = self.active_process.strip().casefold()
+        active_title = self.active_title.casefold()
+        if process and process != active_process:
+            return False
+        if title and title not in active_title:
+            return False
+        return True
+
     # ---------------------------------------------------------------- 绑定管理
     def set_bindings(self, bindings: list[Binding]):
-        self.bindings = [b for b in bindings if b.enabled]
+        # Keep disabled rows as part of the editable rule set; dispatch and
+        # input blocking below explicitly ignore them.
+        self.bindings = list(bindings)
         self.states.clear()
         self._turbo_map.clear()
         self._sync_blocking()
@@ -201,28 +263,8 @@ class TriggerManager(QObject):
             self._sync_blocking()
 
     def _sync_blocking(self):
-        """把 swallow 的按键告诉引擎，让它们从游戏里被吞掉"""
-        want_keys, want_btns = set(), set()
-        for b in self.bindings:
-            if not b.swallow:
-                continue
-            if is_mouse_binding(b.key):
-                want_btns.add(-b.key)
-            else:
-                want_keys.add(b.key)
-        try:
-            # 只更新差异，减少 DLL 调用
-            for k in want_keys - self._blocked_keys:
-                self.engine.block_key(k, True)
-            for k in self._blocked_keys - want_keys:
-                self.engine.block_key(k, False)
-            for m in want_btns - self._blocked_btns:
-                self.engine.block_mouse(m, True)
-            for m in self._blocked_btns - want_btns:
-                self.engine.block_mouse(m, False)
-        except Exception:
-            pass
-        self._blocked_keys, self._blocked_btns = want_keys, want_btns
+        """物理按键始终透传；清除旧版本配置可能留下的屏蔽位。"""
+        self.clear_blocking()
 
     def clear_blocking(self):
         try:
@@ -258,19 +300,37 @@ class TriggerManager(QObject):
         return None
 
     def _handle(self, ev, now: float):
+        # Physical mouse state is a device-wide view, not a binding view. Emit it
+        # even when a button has no rule or macro triggers are paused, so the
+        # home-page mouse diagram remains a truthful live indicator.
+        if ev.type in (EV_MOUSE_DOWN, EV_MOUSE_UP):
+            pressed = ev.type == EV_MOUSE_DOWN
+            for mask in (BTN_LEFT, BTN_RIGHT, BTN_MIDDLE, BTN_X1, BTN_X2):
+                if ev.a & mask:
+                    self.state_changed.emit(str(-mask), pressed)
+        key = self._key_of(ev)
+        pressed = ev.type in (EV_KEY_DOWN, EV_MOUSE_DOWN)
         if not self.enabled:
+            if key is not None:
+                if pressed:
+                    self._suppressed_until_release.add(key)
+                else:
+                    self._suppressed_until_release.discard(key)
+            return
+        if key in self._suppressed_until_release:
+            if not pressed:
+                self._suppressed_until_release.discard(key)
             return
         # 先推进时间：长按 / 连击窗口到点就触发，与"当前这条事件绑没绑"无关
         self._advance(now)
-        key = self._key_of(ev)
         if key is None:
             return
-        rules = [b for b in self.bindings if b.key == key]
+        rules = [b for b in self.bindings
+                 if b.enabled and b.key == key and self._window_matches(b)]
         if not rules:
             return
 
         st = self.states.setdefault(key, _KeyState())
-        from .engine import EV_KEY_DOWN, EV_KEY_UP, EV_MOUSE_DOWN, EV_MOUSE_UP
         pressed = ev.type in (EV_KEY_DOWN, EV_MOUSE_DOWN)
 
         # 引擎自注入的抬起不应算作物理抬起
@@ -280,7 +340,9 @@ class TriggerManager(QObject):
             st.is_down = True
             st.down_at = now
             st.hold_fired = False
-            self.state_changed.emit(str(key), True)
+            if key >= 0:  # mouse state was emitted for every physical event above
+                self.state_changed.emit(str(key), True)
+            self._fire(rules, Gesture.PRESS, now)
             self._fire(rules, Gesture.HOLD_START, now)
             for b in rules:
                 if b.gesture == Gesture.TURBO:
@@ -291,7 +353,9 @@ class TriggerManager(QObject):
                 return
             st.is_down = False
             held_ms = (now - st.down_at) * 1000.0
-            self.state_changed.emit(str(key), False)
+            if key >= 0:  # mouse state was emitted for every physical event above
+                self.state_changed.emit(str(key), False)
+            self._fire(rules, Gesture.RELEASE, now)
 
             # 长按结束
             self._pending_hold.pop(key, None)
@@ -300,20 +364,25 @@ class TriggerManager(QObject):
                 self._turbo_map.pop(key, None)
                 return
 
-            # 连击判定（600ms 内累加）
-            if now - st.last_tap_at <= 0.6:
-                st.tap_count += 1
-            else:
-                st.tap_count = 1
-            st.last_tap_at = now
-
-            if st.tap_count >= 3:
-                self._fire(rules, Gesture.TRIPLE_TAP, now)
+            # A plain click binding fires on every click. Only reserve the
+            # second/third click for multi-click gestures when such a rule is
+            # actually configured for this key and foreground window.
+            if not any(b.gesture in (Gesture.DOUBLE_TAP, Gesture.TRIPLE_TAP) for b in rules):
                 st.tap_count = 0
-            elif st.tap_count == 2:
-                self._fire(rules, Gesture.DOUBLE_TAP, now)
-            else:
                 self._fire(rules, Gesture.TAP, now)
+            else:
+                if now - st.last_tap_at <= self.double_ms / 1000.0:
+                    st.tap_count += 1
+                else:
+                    st.tap_count = 1
+                st.last_tap_at = now
+                if st.tap_count >= 3:
+                    self._fire(rules, Gesture.TRIPLE_TAP, now)
+                    st.tap_count = 0
+                elif st.tap_count == 2:
+                    self._fire(rules, Gesture.DOUBLE_TAP, now)
+                else:
+                    self._fire(rules, Gesture.TAP, now)
             self._turbo_map.pop(key, None)
 
         # 长按判定（按下期间）
@@ -333,7 +402,8 @@ class TriggerManager(QObject):
                 self._pending_hold.pop(key, None)
                 continue
             for b in self.bindings:
-                if b.key != key or b.gesture != Gesture.HOLD:
+                if (not b.enabled or b.key != key or b.gesture != Gesture.HOLD
+                        or not self._window_matches(b)):
                     continue
                 if not st.hold_fired and (now - down_at) * 1000.0 >= b.hold_ms:
                     st.hold_fired = True
@@ -354,7 +424,8 @@ class TriggerManager(QObject):
         due = [k for k, t in self._turbo_map.items() if now >= t]
         for key in due:
             for b in self.bindings:
-                if b.key == key and b.gesture == Gesture.TURBO:
+                if (b.enabled and b.key == key and b.gesture == Gesture.TURBO
+                        and self._window_matches(b)):
                     self._exec(b, now)
                     self._turbo_map[key] = now + b.turbo_ms / 1000.0
                     break
@@ -368,7 +439,12 @@ class TriggerManager(QObject):
     def _exec(self, b: Binding, now: float):
         try:
             if b.action == ActionType.PLAY_MACRO:
-                self.engine.play(loops=b.loops, speed=b.speed)
+                if self._macro_hook and b.macro:
+                    ok = self._macro_hook(b.macro, b.loops, b.speed)
+                    if not ok:
+                        raise RuntimeError(f"找不到可播放的宏：{b.macro}")
+                else:
+                    self.engine.play(loops=b.loops, speed=b.speed)
                 self.action_fired.emit("play_macro", f"播放宏 {b.macro or '(内置)'}")
             elif b.action == ActionType.TOGGLE_MACRO:
                 st = self.states.setdefault(b.key, _KeyState())
@@ -377,7 +453,12 @@ class TriggerManager(QObject):
                     st.toggle_state = False
                     self.action_fired.emit("toggle_macro", "停止宏")
                 else:
-                    self.engine.play(loops=0, speed=b.speed)
+                    if self._macro_hook and b.macro:
+                        ok = self._macro_hook(b.macro, 0, b.speed)
+                        if not ok:
+                            raise RuntimeError(f"找不到可播放的宏：{b.macro}")
+                    else:
+                        self.engine.play(loops=0, speed=b.speed)
                     st.toggle_state = True
                     self.action_fired.emit("toggle_macro", "循环播放宏")
             elif b.action == ActionType.RAPID_FIRE:
@@ -396,9 +477,11 @@ class TriggerManager(QObject):
                 self.action_fired.emit("switch_profile", b.param)
             elif b.action == ActionType.RUN_SCRIPT:
                 ok = self._script_hook(b.param) if self._script_hook else False
-                self.action_fired.emit("run_script", f"{b.param} -> {ok}")
+                if not ok:
+                    raise RuntimeError(f"脚本 {b.param or '（未指定）'} 无法启动，请查看日志")
+                self.action_fired.emit("run_script", f"运行脚本 {b.param}")
             elif b.action == ActionType.ENGINE_TOGGLE:
-                self.enabled = not self.enabled
+                self.set_enabled(not self.enabled)
                 self.action_fired.emit("engine_toggle",
                                        "启用" if self.enabled else "暂停")
             else:

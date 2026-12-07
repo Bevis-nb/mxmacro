@@ -60,13 +60,13 @@ enum {
     MX_EV_MOUSE_WHEEL = 4,      // a = 滚动量（120 的倍数）
     MX_EV_KEY_DOWN = 5,         // a = 虚拟键码
     MX_EV_KEY_UP = 6,
-    MX_EV_SLEEP = 7,            // a = 延时微秒（播放时按此等待）
+    MX_EV_SLEEP = 7,            // 固定：a=延时微秒；随机：a/b=最小/最大微秒
     MX_EV_TEXT = 8,             // a = 字符串句柄（预留）
 };
 
 enum {
     MX_FLAG_ABSOLUTE = 0x0001,  // 坐标为屏幕绝对坐标
-    MX_FLAG_RANDOM_DELAY = 0x0002, // 播放时施加随机抖动（见引擎设置）
+    MX_FLAG_RANDOM_DELAY = 0x0002, // EV_SLEEP 在 a/b 范围内逐轮随机等待
 };
 
 // 按键位掩码（鼠标）
@@ -144,7 +144,7 @@ MXAPI int  mx_hook_start(void);
 MXAPI int  mx_hook_stop(void);
 MXAPI int  mx_hook_clear(void);                      // 清空录制缓冲
 
-// 屏蔽（吞噬）按键 / 鼠标键：宏触发键不再漏进游戏
+// 兼容旧版的显式输入屏蔽 API；程序触发绑定默认始终透传物理输入。
 MXAPI int  mx_block_key(int vk, int on);
 MXAPI int  mx_block_mouse(int mask, int on);
 MXAPI int  mx_block_clear(void);

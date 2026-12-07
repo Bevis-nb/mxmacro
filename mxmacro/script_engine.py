@@ -513,6 +513,8 @@ class Interpreter:
             if self.stop_event.is_set():
                 raise ScriptStop()
             remain = end - time.perf_counter()
+            if remain <= 0:
+                break
             time.sleep(min(remain, 0.002))
 
     # ---------------- 语句执行 ----------------
@@ -835,7 +837,6 @@ class ScriptRunner(threading.Thread):
         self.on_error = on_error
 
     def run(self):
-        self.interp.stop_event.clear()
         try:
             self.interp.run(self.source)
             if self.on_done:
