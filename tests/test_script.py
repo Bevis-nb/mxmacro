@@ -154,3 +154,14 @@ def test_direct_engine_injection_reports_native_errors():
         else:
             raise AssertionError('injection errors must not be ignored')
     assert engine.key_press(65) == 0
+
+
+def test_sleep_tolerates_clock_passing_deadline_between_checks():
+    from unittest.mock import patch
+    interpreter = Interpreter(FakeEngine())
+    # The scheduler may advance beyond the deadline between the loop check
+    # and calculating the time to sleep; time.sleep must not receive a negative.
+    with patch('mxmacro.script_engine.time.perf_counter', side_effect=[0.0, 0.0005, 0.002]), \
+            patch('mxmacro.script_engine.time.sleep') as sleep:
+        interpreter._sleep(1)
+    sleep.assert_not_called()
