@@ -27,8 +27,12 @@ def main():
             if test_filter and test_filter not in name:
                 continue
             fn = getattr(mod, name)
-            if os.environ.get("GITHUB_ACTIONS"):
-                print(f"::notice::START {title}.{name}", flush=True)
+            import threading
+            finished = threading.Event()
+            def warn_if_stuck(test=f"{title}.{name}", done=finished):
+                if not done.wait(60):
+                    print(f"::error::Test still running after 60s: {test}", flush=True)
+            threading.Thread(target=warn_if_stuck, daemon=True).start()
             try:
                 fn()
                 print(f"  PASS {name}")
@@ -38,6 +42,8 @@ def main():
                 failed.append(f"{title}.{name}")
                 if os.environ.get("GITHUB_ACTIONS"):
                     print(f"::error::{title}.{name}: {type(e).__name__}: {e}", flush=True)
+            finally:
+                finished.set()
     print(f"\n通过 {total} 项，失败 {len(failed)} 项")
     if failed:
         print("失败项：" + ", ".join(failed))

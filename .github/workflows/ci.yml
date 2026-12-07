@@ -23,8 +23,7 @@ jobs:
       - name: 运行测试
         env:
           QT_QPA_PLATFORM: offscreen
-          MX_TEST_FILTER: timeline
-        run: timeout 120 python -u tests/run_all.py
+        run: timeout 180 python -u tests/run_all.py
 
   native:
     runs-on: ubuntu-latest
