@@ -23,6 +23,9 @@ def main():
     for title, mod in MODULES:
         print(f"\n===== {title} =====")
         for name in sorted(n for n in dir(mod) if n.startswith("test_")):
+            test_filter = os.environ.get("MX_TEST_FILTER", "")
+            if test_filter and test_filter not in name:
+                continue
             fn = getattr(mod, name)
             if os.environ.get("GITHUB_ACTIONS"):
                 print(f"::notice::START {title}.{name}", flush=True)
