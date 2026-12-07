@@ -7,7 +7,7 @@ import re
 import sys
 import time
 
-from PySide6.QtCore import Qt, QTimer, Signal, QSize, QUrl, QEvent, QItemSelection, QItemSelectionModel
+from PySide6.QtCore import Qt, QTimer, Signal, QSize, QUrl, QEvent, QItemSelectionModel
 from PySide6.QtGui import QCursor, QDesktopServices, QKeySequence, QShortcut, QTextOption
 from PySide6.QtWidgets import (
     QApplication, QCheckBox, QComboBox, QDialog, QDoubleSpinBox,
@@ -919,6 +919,8 @@ class MainWindow(QMainWindow):
         layout.addLayout(row)
 
         self.table_flow = QTableWidget(0, 4)
+        self._flow_selected_snapshot = set()
+        self._flow_selection_anchor = None
         self.table_flow.setObjectName("FlowTable")
         self.table_flow.viewport().installEventFilter(self)
         self.table_flow.setHorizontalHeaderLabels(["#", "操作", "目标 / 参数", "延迟范围 (ms)"])
@@ -1953,8 +1955,7 @@ class MainWindow(QMainWindow):
     def _selected_table_rows(table):
         return sorted({index.row() for index in table.selectionModel().selectedRows()})
 
-    @staticmethod
-    def _select_table_rows(table, rows):
+    def _select_table_rows(self, table, rows):
         model = table.selectionModel()
         model.clearSelection()
         for row in rows:
@@ -1963,6 +1964,9 @@ class MainWindow(QMainWindow):
                              QItemSelectionModel.Select | QItemSelectionModel.Rows)
         if rows and 0 <= rows[0] < table.rowCount():
             model.setCurrentIndex(table.model().index(rows[0], 0), QItemSelectionModel.NoUpdate)
+        if table is self.table_flow:
+            self._flow_selected_snapshot = set(self._selected_table_rows(table))
+            self._flow_selection_anchor = rows[0] if rows else None
 
     @staticmethod
     def _move_selected_rows(values, rows, delta):
@@ -1984,33 +1988,39 @@ class MainWindow(QMainWindow):
             widget.installEventFilter(self)
 
     def eventFilter(self, watched, event):
-        if (hasattr(self, "table_flow") and watched is self.table_flow.viewport()
-                and event.type() == QEvent.Resize):
-            self._resize_flow_target_column()
+        if hasattr(self, "table_flow") and watched is self.table_flow.viewport():
+            if event.type() == QEvent.Resize:
+                self._resize_flow_target_column()
+            elif event.type() in (QEvent.MouseButtonRelease, QEvent.KeyRelease):
+                self._flow_selected_snapshot = set(self._selected_table_rows(self.table_flow))
+                self._flow_selection_anchor = self.table_flow.currentRow()
         elif (hasattr(self, "table_flow") and event.type() == QEvent.MouseButtonPress
               and event.button() == Qt.LeftButton and watched.property("flowSelectionRow") is not None):
             row = int(watched.property("flowSelectionRow"))
             if 0 <= row < self.table_flow.rowCount():
-                selection = self.table_flow.selectionModel()
-                index = self.table_flow.model().index(row, 0)
+                # Qt may select the focused cell before delivering the click to
+                # its embedded control. Use the last user selection rather than
+                # toggling that newly added row a second time.
+                selected = set(self._flow_selected_snapshot)
                 modifiers = event.modifiers()
-                trace = getattr(self, "_flow_selection_trace", None)
-                if trace is not None:
-                    trace.append((row, type(watched).__name__, bool(modifiers & Qt.ControlModifier),
-                                  self._selected_table_rows(self.table_flow), "before"))
-                if modifiers & Qt.ShiftModifier and selection.currentIndex().isValid():
-                    anchor = selection.currentIndex().row()
-                    area = QItemSelection(self.table_flow.model().index(min(anchor, row), 0),
-                                          self.table_flow.model().index(max(anchor, row), 3))
-                    selection.select(area, QItemSelectionModel.ClearAndSelect | QItemSelectionModel.Rows)
+                if modifiers & Qt.ShiftModifier and self._flow_selection_anchor is not None:
+                    anchor = self._flow_selection_anchor
+                    selected = set(range(min(anchor, row), max(anchor, row) + 1))
                 elif modifiers & Qt.ControlModifier:
-                    selection.select(index, QItemSelectionModel.Toggle | QItemSelectionModel.Rows)
+                    if row in selected:
+                        selected.remove(row)
+                    else:
+                        selected.add(row)
+                    self._flow_selection_anchor = row
                 else:
-                    selection.select(index, QItemSelectionModel.ClearAndSelect | QItemSelectionModel.Rows)
-                selection.setCurrentIndex(index, QItemSelectionModel.NoUpdate)
-                if trace is not None:
-                    trace.append((row, type(watched).__name__, bool(modifiers & Qt.ControlModifier),
-                                  self._selected_table_rows(self.table_flow), "after"))
+                    selected = {row}
+                    self._flow_selection_anchor = row
+                anchor = self._flow_selection_anchor
+                self._select_table_rows(self.table_flow, sorted(selected))
+                self._flow_selection_anchor = anchor
+                self.table_flow.selectionModel().setCurrentIndex(
+                    self.table_flow.model().index(row, 0), QItemSelectionModel.NoUpdate
+                )
         return super().eventFilter(watched, event)
 
     def _resize_flow_columns(self):
@@ -2103,6 +2113,8 @@ class MainWindow(QMainWindow):
         return steps
 
     def _set_flow_steps(self, steps):
+        self._flow_selected_snapshot = set()
+        self._flow_selection_anchor = None
         self.table_flow.setRowCount(0)
         for step in steps:
             self._add_flow_step(step)
@@ -2823,7 +2835,7 @@ class MainWindow(QMainWindow):
             if mode == "flow" and match:
                 row = int(match.group(1)) - 1
                 if 0 <= row < self.table_flow.rowCount():
-                    self.table_flow.selectRow(row)
+                    self._select_table_rows(self.table_flow, [row])
                     target = self.table_flow.cellWidget(row, 2)
                     if target is not None:
                         target.setFocus(Qt.OtherFocusReason)
