@@ -7,7 +7,7 @@ import re
 import sys
 import time
 
-from PySide6.QtCore import Qt, QTimer, Signal, QSize, QUrl, QEvent
+from PySide6.QtCore import Qt, QTimer, Signal, QSize, QUrl, QEvent, QItemSelection, QItemSelectionModel
 from PySide6.QtGui import QCursor, QDesktopServices, QKeySequence, QShortcut, QTextOption
 from PySide6.QtWidgets import (
     QApplication, QCheckBox, QComboBox, QDialog, QDoubleSpinBox,
@@ -34,7 +34,7 @@ from ..programs import (
 from ..trigger import ActionType, Binding, Gesture, TriggerManager, as_gesture, is_mouse_binding
 from ..tray import make_icon
 from .theme import ERR, OK, WARN, qss_for
-from .widgets import FlowDelayInput, HotkeyBox, LabeledSlider, LogView, MouseDiagram, StatusDot, TitleBar
+from .widgets import FlowDelayInput, NumericInput, HotkeyBox, LabeledSlider, LogView, MouseDiagram, StatusDot, TitleBar
 
 
 CHANNEL_ITEMS = [
@@ -511,6 +511,8 @@ class MainWindow(QMainWindow):
         self.lbl_empty_programs.setWordWrap(True)
         lib_layout.addWidget(self.lbl_empty_programs, 1)
         self.list_macros = QListWidget()
+        self.list_macros.setSelectionMode(QAbstractItemView.ExtendedSelection)
+        self.list_macros.setToolTip("按住 Ctrl 或 Shift 可选择多个程序进行删除。")
         self.list_macros.setAlternatingRowColors(True)
         self.list_macros.itemClicked.connect(self._on_program_item_clicked)
         self.list_macros.itemDoubleClicked.connect(
@@ -607,20 +609,7 @@ class MainWindow(QMainWindow):
         self.detail_gesture.currentIndexChanged.connect(self._mark_program_detail_dirty)
         trigger_layout.addWidget(self.detail_gesture, 0, 3)
 
-        enable_row = QHBoxLayout()
-        self.btn_toggle_program = QPushButton("停用程序")
-        self.btn_toggle_program.setObjectName("ProgramToggle")
-        self.btn_toggle_program.setToolTip("立即保存并切换热键触发；不会中断已启动的任务。")
-        self.btn_toggle_program.clicked.connect(self._toggle_selected_program)
-        enable_row.addWidget(self.btn_toggle_program)
-        self.lbl_program_enabled = QLabel("未绑定热键")
-        self.lbl_program_enabled.setObjectName("Hint")
-        enable_row.addWidget(self.lbl_program_enabled)
-        enable_row.addStretch(1)
-        trigger_layout.addLayout(enable_row, 1, 0, 1, 2)
-        key_passthrough = QLabel("触发键仍会传递给前台应用")
-        key_passthrough.setObjectName("Hint")
-        trigger_layout.addWidget(key_passthrough, 1, 2, 1, 2)
+        self.detail_hotkey.setToolTip("触发键仍会传递给前台应用。")
 
         trigger_layout.addWidget(QLabel("运行范围"), 2, 0)
         self.detail_scope = QComboBox()
@@ -665,6 +654,14 @@ class MainWindow(QMainWindow):
         self.btn_edit_selected_program.setObjectName("Primary")
         self.btn_edit_selected_program.clicked.connect(self._edit_selected_program)
         actions.addWidget(self.btn_edit_selected_program)
+        self.btn_toggle_program = QPushButton("停用程序")
+        self.btn_toggle_program.setObjectName("ProgramToggle")
+        self.btn_toggle_program.setToolTip("立即保存并切换热键触发；不会中断已启动的任务。")
+        self.btn_toggle_program.clicked.connect(self._toggle_selected_program)
+        actions.addWidget(self.btn_toggle_program)
+        self.lbl_program_enabled = QLabel("未绑定热键")
+        self.lbl_program_enabled.setObjectName("Hint")
+        actions.addWidget(self.lbl_program_enabled)
         actions.addStretch(1)
         layout.addLayout(actions)
         layout.addStretch(1)
@@ -881,6 +878,7 @@ class MainWindow(QMainWindow):
         self.table_rec.setAlternatingRowColors(True)
         self.table_rec.setEditTriggers(QAbstractItemView.NoEditTriggers)
         self.table_rec.setSelectionBehavior(QAbstractItemView.SelectRows)
+        self.table_rec.setSelectionMode(QAbstractItemView.ExtendedSelection)
         header = self.table_rec.horizontalHeader()
         header.setSectionResizeMode(0, QHeaderView.ResizeToContents)
         header.setSectionResizeMode(1, QHeaderView.ResizeToContents)
@@ -929,6 +927,8 @@ class MainWindow(QMainWindow):
         self.table_flow.verticalHeader().setMinimumSectionSize(50)
         self.table_flow.setAlternatingRowColors(True)
         self.table_flow.setSelectionBehavior(QAbstractItemView.SelectRows)
+        self.table_flow.setSelectionMode(QAbstractItemView.ExtendedSelection)
+        self.table_flow.setToolTip("按住 Ctrl 或 Shift 可选择多个步骤；删除或移动会作用于所有选中行。")
         header = self.table_flow.horizontalHeader()
         header.setStretchLastSection(False)
         for column in range(4):
@@ -1137,7 +1137,7 @@ class MainWindow(QMainWindow):
             saved_port = 1
         self.spin_yjs_port.setValue(_bounded_int(saved_port, 1, 1, 126))
         self.spin_yjs_port.valueChanged.connect(self._apply_engine_settings)
-        port_row.addWidget(self.spin_yjs_port)
+        port_row.addWidget(NumericInput(self.spin_yjs_port, "易键鼠端口"))
         port_row.addStretch(1)
         lay.addLayout(port_row)
 
@@ -1188,7 +1188,7 @@ class MainWindow(QMainWindow):
         self.spin_speed.setSingleStep(0.05)
         self.spin_speed.setValue(1.0)
         self.spin_speed.setSuffix(" ×")
-        row.addWidget(self.spin_speed, 1)
+        row.addWidget(NumericInput(self.spin_speed, "速度"), 1)
         lay.addLayout(row)
 
         row2 = QHBoxLayout()
@@ -1199,7 +1199,7 @@ class MainWindow(QMainWindow):
         self.spin_loops.setRange(0, 99999)
         self.spin_loops.setValue(1)
         self.spin_loops.setSpecialValueText("无限")
-        row2.addWidget(self.spin_loops, 1)
+        row2.addWidget(NumericInput(self.spin_loops, "循环次数"), 1)
         lay.addLayout(row2)
 
         prow = QHBoxLayout()
@@ -1283,6 +1283,8 @@ class MainWindow(QMainWindow):
         self.table_edit.verticalHeader().setVisible(False)
         self.table_edit.setAlternatingRowColors(True)
         self.table_edit.setSelectionBehavior(QAbstractItemView.SelectRows)
+        self.table_edit.setSelectionMode(QAbstractItemView.ExtendedSelection)
+        self.table_edit.setToolTip("按住 Ctrl 或 Shift 可选择多个步骤；删除或移动会作用于所有选中行。")
         hh = self.table_edit.horizontalHeader()
         hh.setSectionResizeMode(0, QHeaderView.ResizeToContents)
         hh.setSectionResizeMode(1, QHeaderView.ResizeToContents)
@@ -1297,7 +1299,7 @@ class MainWindow(QMainWindow):
         self.spin_delay.setValue(50)
         self.spin_delay.setSuffix(" ms")
         row.addWidget(QLabel("插入延时："))
-        row.addWidget(self.spin_delay)
+        row.addWidget(NumericInput(self.spin_delay, "插入延时"))
         b_delay = QPushButton("在选中后插入延时")
         b_delay.clicked.connect(self._insert_sleep)
         row.addWidget(b_delay)
@@ -1386,7 +1388,7 @@ class MainWindow(QMainWindow):
         self.spin_poll.setSuffix(" ms")
         self.spin_poll.setToolTip("数值越小响应越快，但会增加轮询频率。")
         self.spin_poll.valueChanged.connect(self._apply_engine_settings)
-        grid.addWidget(self.spin_poll, 0, 1)
+        grid.addWidget(NumericInput(self.spin_poll, "触发轮询间隔"), 0, 1)
 
         self.chk_block_self = QCheckBox("过滤引擎自身注入的事件")
         self.chk_block_self.setChecked(_setting_bool(self.app_settings, "block_injected", True))
@@ -1408,7 +1410,7 @@ class MainWindow(QMainWindow):
         self.spin_rd_min.setValue(min(5000, max(0, int(self.profile.random_delay_min_us or 0))))
         self.spin_rd_min.setSuffix(" µs")
         self.spin_rd_min.valueChanged.connect(self._on_random_delay_min_changed)
-        grid.addWidget(self.spin_rd_min, 1, 1)
+        grid.addWidget(NumericInput(self.spin_rd_min, "随机延时下限"), 1, 1)
 
         max_label = QLabel("随机延时上限")
         max_label.setObjectName("Hint")
@@ -1419,7 +1421,7 @@ class MainWindow(QMainWindow):
         self.spin_rd_max.setValue(max_delay)
         self.spin_rd_max.setSuffix(" µs")
         self.spin_rd_max.valueChanged.connect(self._apply_engine_settings)
-        grid.addWidget(self.spin_rd_max, 1, 3)
+        grid.addWidget(NumericInput(self.spin_rd_max, "随机延时上限"), 1, 3)
         outer.addWidget(tuning)
 
         metrics = QGroupBox("实时性能指标")
@@ -1592,6 +1594,8 @@ class MainWindow(QMainWindow):
         self.table_win.setHorizontalHeaderLabels(["进程名", "标题关键字", "切换档案", "启用"])
         self.table_win.verticalHeader().setVisible(False)
         self.table_win.setAlternatingRowColors(True)
+        self.table_win.setSelectionBehavior(QAbstractItemView.SelectRows)
+        self.table_win.setSelectionMode(QAbstractItemView.ExtendedSelection)
         header = self.table_win.horizontalHeader()
         header.setSectionResizeMode(0, QHeaderView.Stretch)
         header.setSectionResizeMode(1, QHeaderView.Stretch)
@@ -1945,10 +1949,61 @@ class MainWindow(QMainWindow):
             out.append(ev)
         return out
 
+    @staticmethod
+    def _selected_table_rows(table):
+        return sorted({index.row() for index in table.selectionModel().selectedRows()})
+
+    @staticmethod
+    def _select_table_rows(table, rows):
+        model = table.selectionModel()
+        model.clearSelection()
+        for row in rows:
+            if 0 <= row < table.rowCount():
+                model.select(table.model().index(row, 0),
+                             QItemSelectionModel.Select | QItemSelectionModel.Rows)
+        if rows and 0 <= rows[0] < table.rowCount():
+            model.setCurrentIndex(table.model().index(rows[0], 0), QItemSelectionModel.NoUpdate)
+
+    @staticmethod
+    def _move_selected_rows(values, rows, delta):
+        """Move selected rows as a stable group, including non-adjacent rows."""
+        selected = set(rows)
+        if delta not in (-1, 1) or not selected:
+            return sorted(selected)
+        for row in sorted(selected, reverse=(delta > 0)):
+            target = row + delta
+            if 0 <= target < len(values) and target not in selected:
+                values[row], values[target] = values[target], values[row]
+                selected.remove(row)
+                selected.add(target)
+        return sorted(selected)
+
+    def _register_flow_row_controls(self, row, *controls):
+        for widget in controls:
+            widget.setProperty("flowSelectionRow", row)
+            widget.installEventFilter(self)
+
     def eventFilter(self, watched, event):
         if (hasattr(self, "table_flow") and watched is self.table_flow.viewport()
                 and event.type() == QEvent.Resize):
             self._resize_flow_target_column()
+        elif (hasattr(self, "table_flow") and event.type() == QEvent.MouseButtonPress
+              and event.button() == Qt.LeftButton and watched.property("flowSelectionRow") is not None):
+            row = int(watched.property("flowSelectionRow"))
+            if 0 <= row < self.table_flow.rowCount():
+                selection = self.table_flow.selectionModel()
+                index = self.table_flow.model().index(row, 0)
+                modifiers = event.modifiers()
+                if modifiers & Qt.ShiftModifier and selection.currentIndex().isValid():
+                    anchor = selection.currentIndex().row()
+                    area = QItemSelection(self.table_flow.model().index(min(anchor, row), 0),
+                                          self.table_flow.model().index(max(anchor, row), 3))
+                    selection.select(area, QItemSelectionModel.ClearAndSelect | QItemSelectionModel.Rows)
+                elif modifiers & Qt.ControlModifier:
+                    selection.select(index, QItemSelectionModel.Toggle | QItemSelectionModel.Rows)
+                else:
+                    selection.select(index, QItemSelectionModel.ClearAndSelect | QItemSelectionModel.Rows)
+                selection.setCurrentIndex(index, QItemSelectionModel.NoUpdate)
         return super().eventFilter(watched, event)
 
     def _resize_flow_columns(self):
@@ -2112,6 +2167,11 @@ class MainWindow(QMainWindow):
         delay_max_box.setMinimum(delay_min_ms)
         maximum_input.update_step_buttons()
         self.table_flow.setCellWidget(row, 3, delay_cell)
+        self._register_flow_row_controls(
+            row, action_box, target_box, target_box.lineEdit(), delay_cell,
+            delay_min_box, delay_min_box.lineEdit(), minimum_input.up_button, minimum_input.down_button,
+            delay_max_box, delay_max_box.lineEdit(), maximum_input.up_button, maximum_input.down_button,
+        )
         delay_min_box.valueChanged.connect(
             lambda value, r=row: self._on_flow_delay_min_changed(r, value)
         )
@@ -2181,23 +2241,24 @@ class MainWindow(QMainWindow):
         self._resize_flow_columns()
 
     def _delete_flow_step(self):
-        row = self.table_flow.currentRow()
-        if row >= 0:
-            steps = self._flow_steps_from_table()
-            del steps[row]
-            self._set_flow_steps(steps)
-            if self.table_flow.rowCount():
-                self.table_flow.selectRow(min(row, self.table_flow.rowCount() - 1))
-
-    def _move_flow_step(self, delta):
-        row = self.table_flow.currentRow()
-        target = row + delta
-        if row < 0 or not (0 <= target < self.table_flow.rowCount()):
+        rows = self._selected_table_rows(self.table_flow)
+        if not rows:
             return
         steps = self._flow_steps_from_table()
-        steps[row], steps[target] = steps[target], steps[row]
+        for row in reversed(rows):
+            del steps[row]
         self._set_flow_steps(steps)
-        self.table_flow.selectRow(target)
+        if steps:
+            self._select_table_rows(self.table_flow, [min(rows[0], len(steps) - 1)])
+
+    def _move_flow_step(self, delta):
+        rows = self._selected_table_rows(self.table_flow)
+        if not rows:
+            return
+        steps = self._flow_steps_from_table()
+        moved = self._move_selected_rows(steps, rows, delta)
+        self._set_flow_steps(steps)
+        self._select_table_rows(self.table_flow, moved)
 
     def _current_mode_from_tabs(self):
         return ("script", "record", "flow")[self.macro_mode_tabs.currentIndex()]
@@ -2891,40 +2952,59 @@ class MainWindow(QMainWindow):
         self.log(f"已载入{PROGRAM_MODES[mode]} {name}", 3)
 
     def _delete_macro(self):
-        item = self.list_macros.currentItem()
-        if not item:
+        items = [item for item in self.list_macros.selectedItems() if not item.isHidden()]
+        if not items:
             return
-        name = str(item.data(Qt.UserRole) or item.text())
-        is_legacy = bool(item.data(Qt.UserRole + 1))
-        if QMessageBox.question(self, "删除程序", f"确定删除「{name}」？") != QMessageBox.Yes:
+        programs = [(str(item.data(Qt.UserRole) or item.text()), bool(item.data(Qt.UserRole + 1)))
+                    for item in items]
+        names = [name for name, _ in programs]
+        display = "、".join(f"「{name}」" for name in names[:8])
+        if len(names) > 8:
+            display += f"等共 {len(names)} 个程序"
+        if QMessageBox.question(self, "删除程序", f"确定删除 {display}？") != QMessageBox.Yes:
             return
-        self.store.delete_macro(self.profile.name, name)
-        if is_legacy:
-            legacy_path = self.paths.script_path(name)
-            if not os.path.isfile(legacy_path):
-                legacy_path = os.path.join(self.paths.scripts, name)
-            if os.path.isfile(legacy_path):
-                os.remove(legacy_path)
-        self.trigger.bindings = [
-            b for b in self.trigger.bindings
-            if not ((b.action in (ActionType.PLAY_MACRO, ActionType.TOGGLE_MACRO)
-                     and b.macro == name)
-                    or (b.action == ActionType.RUN_SCRIPT and b.param == name))
-        ]
-        self.profile.macros.pop(name, None)
-        self._save_bindings()
-        self.store.save(self.profile)
-        self.current_macro = ""
-        self.current_program_mode = "record"
-        self.current_program_legacy = False
-        self.edit_macro_name.clear()
-        self.edit_program_script.clear()
-        self.macro_events = []
-        self.recorded_events = []
-        self._refresh_macro_list()
-        self._update_program_summary()
-        self._load_program_detail_fields()
-        self.log(f"已删除程序 {name}", 2)
+
+        deleted, failures = [], []
+        for name, is_legacy in programs:
+            try:
+                self.store.delete_macro(self.profile.name, name)
+                if is_legacy:
+                    legacy_path = self.paths.script_path(name)
+                    if not os.path.isfile(legacy_path):
+                        legacy_path = os.path.join(self.paths.scripts, name)
+                    if os.path.isfile(legacy_path):
+                        os.remove(legacy_path)
+                deleted.append(name)
+            except OSError as error:
+                failures.append(f"{name}：{error}")
+        if deleted:
+            deleted_names = set(deleted)
+            self.trigger.bindings = [
+                b for b in self.trigger.bindings
+                if not ((b.action in (ActionType.PLAY_MACRO, ActionType.TOGGLE_MACRO)
+                         and b.macro in deleted_names)
+                        or (b.action == ActionType.RUN_SCRIPT and b.param in deleted_names))
+            ]
+            for name in deleted:
+                self.profile.macros.pop(name, None)
+            try:
+                self._save_bindings()
+            except Exception as error:
+                failures.append(f"保存触发配置：{error}")
+            if self.current_macro in deleted_names:
+                self.current_macro = ""
+                self.current_program_mode = "record"
+                self.current_program_legacy = False
+                self.edit_macro_name.clear()
+                self.edit_program_script.clear()
+                self.macro_events = []
+                self.recorded_events = []
+            self._refresh_macro_list()
+            self._update_program_summary()
+            self._load_program_detail_fields()
+            self.log(f"已删除程序：{'、'.join(deleted)}", 2)
+        if failures:
+            QMessageBox.warning(self, "删除未完全完成", "\n".join(failures))
 
     def _import_macro(self):
         path, _ = QFileDialog.getOpenFileName(self, "导入宏", "", "MX Macro (*.mxm *.json)")
@@ -3173,26 +3253,31 @@ class MainWindow(QMainWindow):
         self._fill_editor_table()
 
     def _del_step(self):
-        row = self.table_edit.currentRow()
-        if row < 0 or row >= len(self.macro_events):
+        rows = self._selected_table_rows(self.table_edit)
+        if not rows:
             return
-        del self.macro_events[row]
+        for row in reversed(rows):
+            if row < len(self.macro_events):
+                del self.macro_events[row]
         self.recorded_events = list(self.macro_events)
         self.engine.macro_set(self.macro_events)
         self._fill_editor_table()
+        if self.macro_events:
+            self._select_table_rows(self.table_edit, [min(rows[0], len(self.macro_events) - 1)])
 
     def _move_step(self, delta):
-        row = self.table_edit.currentRow()
-        if row < 0:
+        rows = self._selected_table_rows(self.table_edit)
+        if not rows:
             return
-        j = row + delta
-        if not (0 <= j < len(self.macro_events)):
-            return
-        self.macro_events[row], self.macro_events[j] = self.macro_events[j], self.macro_events[row]
+        timestamps = [event.t_us for event in self.macro_events]
+        moved = self._move_selected_rows(self.macro_events, rows, delta)
+        # Moving actions changes their order, not the chronological timeline slots.
+        for event, timestamp in zip(self.macro_events, timestamps):
+            event.t_us = timestamp
         self.recorded_events = list(self.macro_events)
         self.engine.macro_set(self.macro_events)
         self._fill_editor_table()
-        self.table_edit.selectRow(j)
+        self._select_table_rows(self.table_edit, moved)
 
     def _compress_events(self):
         if not self.macro_events:
@@ -3340,6 +3425,7 @@ class MainWindow(QMainWindow):
         self.spin_rd_max.blockSignals(True)
         try:
             self.spin_rd_max.setMinimum(int(value))
+            self.spin_rd_max.parentWidget().update_step_buttons()
         finally:
             self.spin_rd_max.blockSignals(False)
         self._apply_engine_settings()
@@ -3393,9 +3479,8 @@ class MainWindow(QMainWindow):
         self.table_win.setItem(r, 3, _window_rule_check_item(True))
 
     def _del_window_rule(self):
-        r = self.table_win.currentRow()
-        if r >= 0:
-            self.table_win.removeRow(r)
+        for row in reversed(self._selected_table_rows(self.table_win)):
+            self.table_win.removeRow(row)
 
     def _pick_foreground(self):
         self.btn_pick_foreground.setEnabled(False)
@@ -3514,6 +3599,8 @@ class MainWindow(QMainWindow):
             item = self.list_macros.item(row)
             name = str(item.data(Qt.UserRole) or "")
             visible = not query or query in name.casefold()
+            if not visible:
+                item.setSelected(False)
             item.setHidden(not visible)
             visible_count += int(visible)
         has_programs = self.list_macros.count() > 0
@@ -3598,6 +3685,8 @@ class MainWindow(QMainWindow):
         finally:
             for control in controls:
                 control.blockSignals(False)
+        for control in (self.spin_poll, self.spin_rd_min, self.spin_rd_max):
+            control.parentWidget().update_step_buttons()
         self._apply_engine_settings()
 
         self.trigger.bindings = [Binding.from_dict(d) for d in self.profile.bindings]

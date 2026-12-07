@@ -13,6 +13,7 @@ from PySide6.QtCore import Qt  # noqa: E402
 from PySide6.QtTest import QTest  # noqa: E402
 from PySide6.QtWidgets import (QApplication, QGroupBox, QHeaderView, QPlainTextEdit,
                                QScrollArea, QSpinBox, QTabWidget, QDialog, QPushButton, QAbstractSpinBox,
+                               QAbstractItemView, QMessageBox,
                                QTableWidgetItem)  # noqa: E402
 
 from mxmacro.engine import (BTN_LEFT, BTN_RIGHT, BTN_X1, CH_LOGITECH, CH_SENDINPUT,
@@ -22,7 +23,7 @@ from mxmacro.profiles import Paths, Profile, ProfileStore  # noqa: E402
 from mxmacro.trigger import ActionType, Gesture  # noqa: E402
 from mxmacro.ui.main_window import MainWindow, ProcessPickerDialog  # noqa: E402
 from mxmacro.ui.theme import qss_for, title_bar_qss_for  # noqa: E402
-from mxmacro.ui.widgets import FlowDelayInput  # noqa: E402
+from mxmacro.ui.widgets import FlowDelayInput, NumericInput  # noqa: E402
 
 from tests.fake_engine import FakeEngine  # noqa: E402
 
@@ -693,6 +694,106 @@ def test_record_preview_and_save():
     assert win.list_macros.count() == 1
     stored = win.store.load_program(win.profile.name, "spray_ak")
     assert stored["mode"] == "record"
+    win.close()
+    shutil.rmtree(tmp, ignore_errors=True)
+
+
+def test_program_actions_share_a_row_and_numeric_controls_are_unified():
+    win, _, tmp = make_window()
+    assert win.btn_toggle_program.parentWidget() is win.btn_edit_selected_program.parentWidget()
+    assert not win.program_trigger_group.isAncestorOf(win.btn_toggle_program)
+    assert "传递" in win.detail_hotkey.toolTip()
+    for spin in (win.spin_yjs_port, win.spin_speed, win.spin_loops, win.spin_delay,
+                 win.spin_poll, win.spin_rd_min, win.spin_rd_max):
+        control = spin.parentWidget()
+        assert isinstance(control, NumericInput)
+        assert spin.buttonSymbols() == QAbstractSpinBox.NoButtons
+        assert control.minimumHeight() >= 40
+    assert win.spin_delay.suffix() == " ms"
+    assert win.spin_speed.suffix() == " ×"
+    control = win.spin_delay.parentWidget()
+    old = win.spin_delay.value()
+    QTest.mouseClick(control.up_button, Qt.LeftButton)
+    assert win.spin_delay.value() == old + 1
+    QTest.mouseClick(control.down_button, Qt.LeftButton)
+    assert win.spin_delay.value() == old
+    win.spin_rd_min.setValue(10)
+    assert win.spin_rd_max.minimum() == 10
+    assert not win.spin_rd_max.parentWidget().down_button.isEnabled()
+    for mode in ("light", "dark"):
+        assert "QFrame#NumericInput" in qss_for(mode)
+        assert "QToolButton#NumericStepButton" in qss_for(mode)
+    win.close()
+    shutil.rmtree(tmp, ignore_errors=True)
+
+
+def test_flow_widget_multiselect_delete_and_group_move():
+    win, _, tmp = make_window()
+    win.macro_mode_tabs.setCurrentIndex(2)
+    win._set_flow_steps([{"action": "key_press", "target": key, "delay_ms": 0}
+                         for key in "ABCDE"])
+    win.program_editor_dialog.show()
+    QApplication.processEvents()
+    assert win.table_flow.selectionMode() == QAbstractItemView.ExtendedSelection
+    first = win.table_flow.cellWidget(0, 2).lineEdit()
+    third = win.table_flow.cellWidget(2, 2).lineEdit()
+    QTest.mouseClick(first, Qt.LeftButton)
+    QTest.mouseClick(third, Qt.LeftButton, Qt.ControlModifier)
+    assert win._selected_table_rows(win.table_flow) == [0, 2]
+    win._delete_flow_step()
+    assert [step["target"] for step in win._flow_steps_from_table()] == ["B", "D", "E"]
+    assert win._selected_table_rows(win.table_flow) == [0]
+    win._select_table_rows(win.table_flow, [0, 2])
+    win._move_flow_step(1)
+    assert [step["target"] for step in win._flow_steps_from_table()] == ["D", "B", "E"]
+    assert win._selected_table_rows(win.table_flow) == [1, 2]
+    win.program_editor_dialog.reject()
+    win.close()
+    shutil.rmtree(tmp, ignore_errors=True)
+
+
+def test_timeline_and_window_rules_delete_selected_rows():
+    win, eng, tmp = make_window()
+    win.macro_events = [MxEvent.from_dict({"type": EV_MOUSE_DOWN, "a": BTN_LEFT, "t_us": t})
+                        for t in (1000, 2000, 3000, 4000)]
+    win._fill_editor_table()
+    assert win.table_edit.selectionMode() == QAbstractItemView.ExtendedSelection
+    assert win.table_rec.selectionMode() == QAbstractItemView.ExtendedSelection
+    win._select_table_rows(win.table_edit, [0, 2])
+    win._del_step()
+    assert [event.t_us for event in win.macro_events] == [2000, 4000]
+    assert [event.t_us for event in win.recorded_events] == [2000, 4000]
+    assert len(eng._macro) == 2
+
+    win.table_win.setRowCount(0)
+    for name in ("a.exe", "b.exe", "c.exe", "d.exe"):
+        win._add_window_rule()
+        win.table_win.item(win.table_win.rowCount() - 1, 0).setText(name)
+    win._select_table_rows(win.table_win, [0, 2])
+    win._del_window_rule()
+    assert [win.table_win.item(i, 0).text() for i in range(win.table_win.rowCount())] == ["b.exe", "d.exe"]
+    win.close()
+    shutil.rmtree(tmp, ignore_errors=True)
+
+
+def test_batch_delete_programs_confirms_and_cleans_selected_bindings():
+    win, _, tmp = make_window()
+    for name in ("batch_a", "batch_b", "batch_c"):
+        win.create_program(name, "script")
+    assert win.list_macros.selectionMode() == QAbstractItemView.ExtendedSelection
+    win.list_macros.clearSelection()
+    by_name = {str(win.list_macros.item(i).data(Qt.UserRole)): win.list_macros.item(i)
+               for i in range(win.list_macros.count())}
+    by_name["batch_a"].setSelected(True)
+    by_name["batch_c"].setSelected(True)
+    with patch("mxmacro.ui.main_window.QMessageBox.question", return_value=QMessageBox.No):
+        win._delete_macro()
+    assert len(win.store.list_macros(win.profile.name)) == 3
+    with patch("mxmacro.ui.main_window.QMessageBox.question", return_value=QMessageBox.Yes) as confirm:
+        win._delete_macro()
+    assert "batch_a" in confirm.call_args.args[2] and "batch_c" in confirm.call_args.args[2]
+    assert win.store.list_macros(win.profile.name) == ["batch_b"]
+    assert not any(b.param in ("batch_a", "batch_c") for b in win.trigger.bindings)
     win.close()
     shutil.rmtree(tmp, ignore_errors=True)
 

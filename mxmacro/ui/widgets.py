@@ -15,23 +15,21 @@ from .theme import TITLE_BAR_QSS, palette_for, title_bar_qss_for
 from ..engine import BTN_LEFT, BTN_MIDDLE, BTN_RIGHT, BTN_X1, BTN_X2
 
 
-class FlowDelayInput(QFrame):
-    """A numeric input with spacious, platform-independent step buttons."""
+class NumericInput(QFrame):
+    """Shared spin-box presentation with accessible, roomy step buttons."""
     focused = Signal()
 
-    def __init__(self, name, label, maximum, parent=None):
+    def __init__(self, spin, label, parent=None, *, frame_name="NumericInput", button_name="NumericStepButton"):
         super().__init__(parent)
-        self.setObjectName("FlowDelayInput")
+        self.setObjectName(frame_name)
         self.setMinimumHeight(40)
+        self._button_name = button_name
         layout = QHBoxLayout(self)
         layout.setContentsMargins(1, 1, 1, 1)
         layout.setSpacing(0)
 
-        self.spin = QSpinBox(self)
-        self.spin.setObjectName(name)
+        self.spin = spin
         self.spin.setButtonSymbols(QAbstractSpinBox.NoButtons)
-        self.spin.setRange(0, maximum)
-        self.spin.setMinimumWidth(max(72, self.spin.fontMetrics().horizontalAdvance(str(maximum)) + 22))
         self.spin.setAccessibleName(label)
         self.spin.installEventFilter(self)
         layout.addWidget(self.spin, 1)
@@ -52,7 +50,7 @@ class FlowDelayInput(QFrame):
 
     def _step_button(self, arrow, label):
         button = QToolButton(self)
-        button.setObjectName("FlowStepButton")
+        button.setObjectName(self._button_name)
         button.setArrowType(arrow)
         button.setProperty("direction", "up" if arrow == Qt.UpArrow else "down")
         button.setAccessibleName(label)
@@ -65,8 +63,9 @@ class FlowDelayInput(QFrame):
         return button
 
     def update_step_buttons(self, *_):
-        self.up_button.setEnabled(self.spin.value() < self.spin.maximum())
-        self.down_button.setEnabled(self.spin.value() > self.spin.minimum())
+        enabled = self.spin.isEnabled()
+        self.up_button.setEnabled(enabled and self.spin.value() < self.spin.maximum())
+        self.down_button.setEnabled(enabled and self.spin.value() > self.spin.minimum())
 
     def eventFilter(self, watched, event):
         if event.type() == QEvent.FocusIn:
@@ -78,7 +77,18 @@ class FlowDelayInput(QFrame):
             self.setProperty("inputFocus", False)
             self.style().unpolish(self)
             self.style().polish(self)
+        elif watched is self.spin and event.type() == QEvent.EnabledChange:
+            self.update_step_buttons()
         return super().eventFilter(watched, event)
+
+
+class FlowDelayInput(NumericInput):
+    def __init__(self, name, label, maximum, parent=None):
+        spin = QSpinBox()
+        spin.setObjectName(name)
+        spin.setRange(0, maximum)
+        spin.setMinimumWidth(max(72, spin.fontMetrics().horizontalAdvance(str(maximum)) + 22))
+        super().__init__(spin, label, parent, frame_name="FlowDelayInput", button_name="FlowStepButton")
 
 
 # ============================== 标题栏 =====================================
