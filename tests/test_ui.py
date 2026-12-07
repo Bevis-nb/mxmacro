@@ -739,14 +739,19 @@ def test_flow_widget_multiselect_delete_and_group_move():
     third = win.table_flow.cellWidget(2, 2).lineEdit()
     QTest.mouseClick(first, Qt.LeftButton)
     QTest.mouseClick(third, Qt.LeftButton, Qt.ControlModifier)
-    assert win._selected_table_rows(win.table_flow) == [0, 2]
+    selected = win._selected_table_rows(win.table_flow)
+    assert selected == [0, 2], f"widget clicks selected {selected}, expected [0, 2]"
     win._delete_flow_step()
-    assert [step["target"] for step in win._flow_steps_from_table()] == ["B", "D", "E"]
-    assert win._selected_table_rows(win.table_flow) == [0]
+    targets = [step["target"] for step in win._flow_steps_from_table()]
+    assert targets == ["B", "D", "E"], f"after delete: {targets}"
+    selected = win._selected_table_rows(win.table_flow)
+    assert selected == [0], f"after delete selected {selected}"
     win._select_table_rows(win.table_flow, [0, 2])
     win._move_flow_step(1)
-    assert [step["target"] for step in win._flow_steps_from_table()] == ["D", "B", "E"]
-    assert win._selected_table_rows(win.table_flow) == [1, 2]
+    targets = [step["target"] for step in win._flow_steps_from_table()]
+    assert targets == ["D", "B", "E"], f"after move: {targets}"
+    selected = win._selected_table_rows(win.table_flow)
+    assert selected == [1, 2], f"after move selected {selected}"
     win.program_editor_dialog.reject()
     win.close()
     shutil.rmtree(tmp, ignore_errors=True)
