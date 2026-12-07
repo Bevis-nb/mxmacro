@@ -174,6 +174,84 @@ def test_new_program_mode_is_decided_when_editor_is_saved():
     shutil.rmtree(tmp, ignore_errors=True)
 
 
+def test_editor_save_button_reports_invalid_row_then_saves_corrected_flow():
+    win, _, tmp = make_window()
+    win._prepare_program_editor("瞬狙", "flow")
+    win.hk_program.set_value(-BTN_RIGHT)
+    win._on_program_hotkey_changed(-BTN_RIGHT)
+    assert "右键" in win.lbl_program_summary.text() and "保存后绑定" in win.lbl_program_summary.text()
+    win.combo_program_gesture.setCurrentIndex(win.combo_program_gesture.findData(Gesture.RELEASE))
+    win._set_flow_steps([
+        {"action": "key_press", "target": "左键", "delay_ms": 0},
+        {"action": "key_press", "target": "Q", "delay_ms": 0},
+        {"action": "delay", "delay_min_ms": 100, "delay_max_ms": 500},
+        {"action": "key_press", "target": "Q", "delay_ms": 0},
+    ])
+    win.program_editor_dialog.show()
+    QApplication.processEvents()
+    with patch("mxmacro.ui.main_window.QMessageBox.warning") as warning:
+        win.btn_program_save.click()
+    assert warning.called
+    args = warning.call_args.args
+    assert args[0] is win.program_editor_dialog
+    assert "第 1 步" in args[2] and "鼠标操作" in args[2]
+    assert win.table_flow.currentRow() == 0
+    assert win.program_editor_dialog.isVisible()
+    assert win.store.load_program(win.profile.name, "瞬狙") is None
+
+    # Correct only the action; the original target must not be discarded.
+    action = win.table_flow.cellWidget(0, 1)
+    target = win.table_flow.cellWidget(0, 2)
+    assert target.currentText() == "左键"
+    assert target.findText("左键") == -1  # not offered as a keyboard key
+    action.setCurrentIndex(action.findData("mouse_click"))
+    assert target.currentText() == "左键" and target.findText("左键") >= 0
+    win.btn_program_save.click()
+    assert not win.program_editor_dialog.isVisible()
+    assert win.program_editor_dialog.result() == QDialog.Accepted
+    program = win.store.load_program(win.profile.name, "瞬狙")
+    assert program["mode"] == "flow"
+    assert program["flow_steps"][0]["action"] == "mouse_click"
+    assert (program["events"][0].type, program["events"][0].a) == (EV_MOUSE_DOWN, BTN_LEFT)
+    assert win._program_binding("瞬狙").gesture == Gesture.RELEASE
+    win.close()
+    shutil.rmtree(tmp, ignore_errors=True)
+
+
+def test_editor_removes_play_stop_buttons_and_reports_unexpected_save_error():
+    win, _, tmp = make_window()
+    assert not hasattr(win, "btn_program_play")
+    assert not hasattr(win, "btn_program_stop")
+    assert not hasattr(win, "btn_script_run")
+    assert not hasattr(win, "btn_script_stop")
+    win._prepare_program_editor("save_failure", "flow")
+    win.program_editor_dialog.show()
+    QApplication.processEvents()
+    with patch.object(win, "save_macro", side_effect=RuntimeError("disk error")), \
+            patch("mxmacro.ui.main_window.QMessageBox.warning") as warning:
+        win.btn_program_save.click()
+    assert warning.called and "disk error" in warning.call_args.args[2]
+    assert win.program_editor_dialog.isVisible()
+    win.program_editor_dialog.reject()
+    win.close()
+    shutil.rmtree(tmp, ignore_errors=True)
+
+
+def test_flow_target_choices_follow_action_without_losing_custom_values():
+    win, _, tmp = make_window()
+    win._set_flow_steps([{"action": "key_press", "target": "Q", "delay_ms": 0}])
+    action = win.table_flow.cellWidget(0, 1)
+    target = win.table_flow.cellWidget(0, 2)
+    assert target.findText("Q") >= 0 and target.findText("左键") == -1
+    action.setCurrentIndex(action.findData("mouse_click"))
+    assert target.currentText() == "Q"  # preserve for explicit correction
+    assert target.findText("左键") >= 0 and target.findText("Q") == -1
+    target.setCurrentText("右键")
+    assert win._flow_steps_from_table()[0]["target"] == "右键"
+    win.close()
+    shutil.rmtree(tmp, ignore_errors=True)
+
+
 def test_macro_page_removes_duplicate_trigger_rules_view():
     win, _, tmp = make_window()
     assert not hasattr(win, "macro_detail_tabs")

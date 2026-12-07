@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import math
 import os
+import re
 import sys
 import time
 
@@ -693,7 +694,6 @@ class MainWindow(QMainWindow):
         layout.addWidget(self._build_program_editor_page(), 1)
         for sequence, callback in (
             ("F5", self.start_record), ("F6", self.stop_record),
-            ("F7", self.play_macro), ("F8", self.stop_play),
             ("Ctrl+S", self._save_and_close_program_editor),
         ):
             QShortcut(QKeySequence(sequence), self.program_editor_dialog, activated=callback)
@@ -736,13 +736,6 @@ class MainWindow(QMainWindow):
         self.btn_program_clear_hotkey = QPushButton("清除热键")
         self.btn_program_clear_hotkey.clicked.connect(self._clear_program_hotkey)
         actions.addWidget(self.btn_program_clear_hotkey)
-        self.btn_program_play = QPushButton("▶ 运行 / 播放")
-        self.btn_program_play.setObjectName("Primary")
-        self.btn_program_play.clicked.connect(self.play_macro)
-        actions.addWidget(self.btn_program_play)
-        self.btn_program_stop = QPushButton("■ 停止")
-        self.btn_program_stop.clicked.connect(self.stop_play)
-        actions.addWidget(self.btn_program_stop)
         self.btn_program_save = QPushButton("保存并关闭")
         self.btn_program_save.setObjectName("Primary")
         self.btn_program_save.clicked.connect(self._save_and_close_program_editor)
@@ -794,13 +787,6 @@ class MainWindow(QMainWindow):
         self.edit_program_script.textChanged.connect(self._check_script_syntax)
         editor_layout.addWidget(self.edit_program_script, 1)
         row = QHBoxLayout()
-        self.btn_script_run = QPushButton("▶ 运行脚本")
-        self.btn_script_run.setObjectName("Primary")
-        self.btn_script_run.clicked.connect(self._run_script)
-        row.addWidget(self.btn_script_run)
-        self.btn_script_stop = QPushButton("■ 停止脚本")
-        self.btn_script_stop.clicked.connect(self._stop_script)
-        row.addWidget(self.btn_script_stop)
         self.lbl_syntax = QLabel("语法：—")
         self.lbl_syntax.setObjectName("Hint")
         row.addWidget(self.lbl_syntax, 1)
@@ -2043,6 +2029,9 @@ class MainWindow(QMainWindow):
             action_box = self.table_flow.cellWidget(row, 1)
             target_box = self.table_flow.cellWidget(row, 2)
             delay_min_box, delay_max_box = self._flow_delay_boxes(row)
+            for box in (delay_min_box, delay_max_box):
+                if box is not None:
+                    box.interpretText()
             steps.append({
                 "action": action_box.currentData() if action_box else "mouse_click",
                 "target": target_box.currentText().strip() if target_box else "",
@@ -2080,10 +2069,6 @@ class MainWindow(QMainWindow):
         target_box = QComboBox()
         target_box.setEditable(True)
         target_box.setMinimumHeight(34)
-        target_box.addItems([
-            "左键", "右键", "中键", "侧键1", "侧键2", *LETTER_KEYS,
-            "Shift", "Ctrl", "Alt", "Space",
-        ])
         target_box.setCurrentText(str(step.get("target", "左键")))
         self.table_flow.setCellWidget(row, 2, target_box)
         if target_box.lineEdit() is not None:
@@ -2139,6 +2124,35 @@ class MainWindow(QMainWindow):
             delay_max_box.setMinimum(value)
             delay_max_box.parentWidget().update_step_buttons()
 
+    @staticmethod
+    def _configure_flow_target(target_box, action):
+        """Offer relevant choices without overwriting existing or custom text."""
+        text = target_box.currentText()
+        if str(action).startswith("mouse_"):
+            choices = ["左键", "右键", "中键", "侧键1", "侧键2"]
+            hint = "选择或输入鼠标按键"
+        elif str(action).startswith("key_"):
+            choices = [*LETTER_KEYS, *(str(i) for i in range(10)),
+                       *(f"F{i}" for i in range(1, 25)),
+                       "Shift", "Ctrl", "Alt", "Space", "Enter", "Tab", "Esc",
+                       "Left", "Right", "Up", "Down"]
+            hint = "选择或输入键盘按键"
+        else:
+            choices = []
+            hint = {"move": "例如 10,-5", "wheel": "例如 120", "delay": "无需目标"}.get(action, "输入参数")
+        line_edit = target_box.lineEdit()
+        combo_blocked = target_box.blockSignals(True)
+        edit_blocked = line_edit.blockSignals(True)
+        try:
+            target_box.clear()
+            target_box.addItems(choices)
+            target_box.setEditText(text)
+            line_edit.setPlaceholderText(hint)
+            target_box.setToolTip(hint)
+        finally:
+            line_edit.blockSignals(edit_blocked)
+            target_box.blockSignals(combo_blocked)
+
     def _update_flow_row(self, row):
         if not (0 <= row < self.table_flow.rowCount()):
             return
@@ -2148,6 +2162,7 @@ class MainWindow(QMainWindow):
         if not action_box or not target_box or not delay_cell:
             return
         action = action_box.currentData()
+        self._configure_flow_target(target_box, action)
         delay_cell.setEnabled(True)
         if action == "delay":
             target_box.setCurrentText("")
@@ -2302,7 +2317,13 @@ class MainWindow(QMainWindow):
             self.lbl_program_summary.setText(f"{mode} · {key_name} · {state}")
             trigger_text = f"{key_name} · {state}"
         else:
-            self.lbl_program_summary.setText(f"{mode} · 尚未绑定热键" if name else "新程序 · 选择模式并保存")
+            draft_key = int(self.hk_program.value) if not ready else 0
+            if name and draft_key:
+                key_name = (BTN_NAMES.get(-draft_key, "鼠标按键") if is_mouse_binding(draft_key)
+                            else vk_name(draft_key))
+                self.lbl_program_summary.setText(f"{mode} · {key_name} · 保存后绑定")
+            else:
+                self.lbl_program_summary.setText(f"{mode} · 尚未绑定热键" if name else "新程序 · 选择模式并保存")
             trigger_text = "未绑定"
 
         if hasattr(self, "lbl_selected_program"):
@@ -2667,7 +2688,13 @@ class MainWindow(QMainWindow):
         self._open_program_editor(str(name) if name else None)
 
     def _save_and_close_program_editor(self):
-        if self.save_macro():
+        try:
+            saved = self.save_macro()
+        except Exception as error:
+            self.log(f"程序保存失败：{error}", 0)
+            QMessageBox.warning(self.program_editor_dialog, "保存失败", f"无法保存程序：{error}")
+            return
+        if saved:
             self.program_editor_dialog.accept()
 
     def _run_selected_program(self):
@@ -2696,21 +2723,22 @@ class MainWindow(QMainWindow):
         return name
 
     def save_macro(self):
+        dialog_parent = self.program_editor_dialog if self.program_editor_dialog.isVisible() else self
         name = self.edit_macro_name.text().strip() or self.current_macro
         if not name:
-            QMessageBox.information(self, "提示", "请先填写程序名称")
+            QMessageBox.information(dialog_parent, "提示", "请先填写程序名称")
             return False
         old_name = self.current_macro
         if name != old_name and name in self._all_program_names():
             message = f"程序名称「{name}」已存在，请使用其他名称。"
             self.log(message, 2)
-            QMessageBox.warning(self, "名称重复", message)
+            QMessageBox.warning(dialog_parent, "名称重复", message)
             return False
         was_legacy = self.current_program_legacy
         mode = self._current_mode_from_tabs()
         source = self.edit_program_script.toPlainText() if mode == "script" else ""
-        flow_steps = self._flow_steps_from_table() if mode == "flow" else []
         try:
+            flow_steps = self._flow_steps_from_table() if mode == "flow" else []
             if mode == "script":
                 events = []
             elif mode == "flow":
@@ -2722,6 +2750,15 @@ class MainWindow(QMainWindow):
                 events = self._compress(source_events) if source_events else []
         except ValueError as e:
             self.log(f"流程保存失败：{e}", 0)
+            QMessageBox.warning(dialog_parent, "流程无法保存", f"{e}\n\n请检查该行的操作和目标 / 参数。")
+            match = re.match(r"第 (\d+) 步", str(e))
+            if mode == "flow" and match:
+                row = int(match.group(1)) - 1
+                if 0 <= row < self.table_flow.rowCount():
+                    self.table_flow.selectRow(row)
+                    target = self.table_flow.cellWidget(row, 2)
+                    if target is not None:
+                        target.setFocus(Qt.OtherFocusReason)
             return False
 
         try:
@@ -2733,7 +2770,7 @@ class MainWindow(QMainWindow):
         except Exception as error:
             message = f"无法保存程序「{name}」：{error}"
             self.log(message, 0)
-            QMessageBox.warning(self, "保存失败", message)
+            QMessageBox.warning(dialog_parent, "保存失败", message)
             return False
 
         # The program JSON is the source of truth. Mark it as the current item
@@ -2786,7 +2823,7 @@ class MainWindow(QMainWindow):
                 "请检查保存目录权限后重试。"
             )
             self.log(message, 0)
-            QMessageBox.warning(self, "部分保存", message)
+            QMessageBox.warning(dialog_parent, "部分保存", message)
             return False
         self._refresh_macro_list(select_name=name)
         self._fill_editor_table()

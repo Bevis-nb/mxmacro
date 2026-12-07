@@ -95,6 +95,19 @@ def test_flow_rejects_unknown_button():
         raise AssertionError("invalid flow target should be rejected")
 
 
+def test_flow_keyboard_action_rejects_mouse_target_with_actionable_error():
+    for target in ("左键", "鼠标左键", "右键", "侧键1"):
+        try:
+            compile_flow_steps([{"action": "key_press", "target": target}])
+        except ValueError as error:
+            assert "第 1 步" in str(error)
+            assert "鼠标操作" in str(error)
+        else:
+            raise AssertionError(f"mouse target {target} must not compile as a keyboard event")
+    events = compile_flow_steps([{"action": "key_press", "target": "left"}])
+    assert [(event.type, event.a) for event in events] == [(EV_KEY_DOWN, 0x25), (EV_KEY_UP, 0x25)]
+
+
 def test_default_script_uses_valid_mxmacro_api():
     assert check_syntax(DEFAULT_SCRIPT_SOURCE) is None
     assert "down left" in DEFAULT_SCRIPT_SOURCE

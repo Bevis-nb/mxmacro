@@ -85,15 +85,23 @@ def _target_button(target: str, row: int) -> int:
 
 def _target_vk(target: str, row: int) -> int:
     text = target.strip()
+    mouse_names = {"左键", "右键", "中键", "侧键1", "侧键2", "鼠标左键", "鼠标右键",
+                   "鼠标中键", "鼠标侧键1", "鼠标侧键2", "左", "右", "中", "x1", "x2"}
+    if text.casefold() in mouse_names:
+        raise ValueError(
+            f"第 {row} 步：「{target}」是鼠标按键；请选择鼠标操作，"
+            "或将目标改为键盘按键（例如 Q、Left）。"
+        )
     aliases = {
         "ctrl": "Ctrl", "control": "Ctrl", "shift": "Shift", "alt": "Alt",
         "esc": "Esc", "escape": "Esc", "enter": "Enter", "space": "Space",
         "tab": "Tab", "backspace": "Backspace", "delete": "Delete",
+        "left": "Left", "right": "Right", "up": "Up", "down": "Down",
     }
     vk = name_to_vk(aliases.get(text.lower(), text))
     if vk is None:
         vk = name_to_vk(text.upper())
-    if vk is None and len(text) == 1:
+    if vk is None and len(text) == 1 and text.isascii():
         vk = ord(text.upper())
     if vk is None:
         try:
