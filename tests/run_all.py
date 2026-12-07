@@ -24,6 +24,8 @@ def main():
         print(f"\n===== {title} =====")
         for name in sorted(n for n in dir(mod) if n.startswith("test_")):
             fn = getattr(mod, name)
+            if os.environ.get("GITHUB_ACTIONS"):
+                print(f"::notice::START {title}.{name}", flush=True)
             try:
                 fn()
                 print(f"  PASS {name}")

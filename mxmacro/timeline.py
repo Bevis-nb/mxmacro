@@ -61,6 +61,8 @@ def compile_timeline(rows):
         if maximum > 600_000_000 and not unchanged:
             raise ValueError(f'第 {number} 步：延迟不能超过 600000 毫秒')
         if action == 'delay':
+            if minimum != maximum and (minimum % 1000 or maximum % 1000) and not unchanged:
+                raise ValueError(f'第 {number} 步：随机延迟须为整数毫秒')
             if unchanged:
                 event = MxEvent.from_dict(original)
                 event.t_us += timestamp - row['previous_us']

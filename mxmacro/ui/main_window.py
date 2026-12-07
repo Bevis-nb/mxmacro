@@ -1285,6 +1285,7 @@ class MainWindow(QMainWindow):
         self.table_edit.setHorizontalHeaderLabels(["#", "操作", "目标 / 参数", "延迟范围 (ms)"])
         self._timeline_selected_snapshot = set()
         self._timeline_selection_anchor = None
+        self._timeline_rows = []
         self.table_edit.viewport().installEventFilter(self)
         self.table_edit.verticalHeader().setVisible(False)
         self.table_edit.setAlternatingRowColors(True)
@@ -1940,9 +1941,9 @@ class MainWindow(QMainWindow):
             self.table_rec.setItem(i, 3, QTableWidgetItem(describe(ev)))
         self.table_rec.setUpdatesEnabled(True)
 
-    def _compress(self, events):
-        """合并连续鼠标移动，去掉亚像素抖动"""
-        if not self.chk_merge.isChecked():
+    def _compress(self, events, force=False):
+        """合并连续绝对鼠标移动，去掉亚像素抖动。"""
+        if not force and not self.chk_merge.isChecked():
             return events
         out: list[MxEvent] = []
         last_move = None
@@ -3394,13 +3395,9 @@ class MainWindow(QMainWindow):
         if not rows:
             return
         steps = self._timeline_from_table()
-        # The timeline slots stay in place as actions move, matching the
-        # existing recorded-event editor semantics.
-        slots = [(step["min_us"], step["max_us"]) for step in steps]
+        # Each action keeps its own preceding wait, and explicit delay rows
+        # keep their duration; neither is silently lost when rows are moved.
         moved = self._move_selected_rows(steps, rows, delta)
-        for step, (minimum, maximum) in zip(steps, slots):
-            if step["action"] != "delay":
-                step["min_us"], step["max_us"] = minimum, maximum
         self._timeline_rows = steps
         self._render_timeline()
         if self._timeline_apply():
@@ -3410,7 +3407,7 @@ class MainWindow(QMainWindow):
         if not self._timeline_apply() or not self.macro_events:
             return
         n0 = len(self.macro_events)
-        self.macro_events = self._compress(self.macro_events)
+        self.macro_events = self._compress(self.macro_events, force=True)
         self.recorded_events = list(self.macro_events)
         self.engine.macro_set(self.macro_events)
         self._fill_editor_table()
