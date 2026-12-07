@@ -29,7 +29,7 @@ from ..profiles import Paths, Profile, ProfileStore, MacroInfo, WindowRule
 from ..script_engine import ScriptRunner, check_syntax
 from ..processes import running_process_names
 from ..programs import (
-    DEFAULT_FLOW_STEPS, DEFAULT_SCRIPT_SOURCE, FLOW_ACTIONS, MAX_FLOW_DELAY_MS,
+    DEFAULT_SCRIPT_SOURCE, FLOW_ACTIONS, MAX_FLOW_DELAY_MS,
     PROGRAM_MODES, compile_flow_steps, flow_delay_bounds_ms, flow_delay_expected_us,
 )
 from ..trigger import ActionType, Binding, Gesture, TriggerManager, as_gesture, is_mouse_binding
@@ -949,9 +949,6 @@ class MainWindow(QMainWindow):
         for column in range(4):
             header.setSectionResizeMode(column, QHeaderView.Interactive)
         layout.addWidget(self.table_flow, 1)
-        self.flow_summary = QLabel("示例流程包含左键按下/抬起、右键按下、延迟 100ms、右键抬起。")
-        self.flow_summary.setObjectName("Hint")
-        layout.addWidget(self.flow_summary)
         self._resize_flow_columns()
         return page
 
@@ -2687,7 +2684,7 @@ class MainWindow(QMainWindow):
         self._loading_program = True
         self.edit_macro_name.setText(str(name or ""))
         self.edit_program_script.setPlainText(DEFAULT_SCRIPT_SOURCE)
-        self._set_flow_steps(list(DEFAULT_FLOW_STEPS))
+        self._set_flow_steps([])
         self._fill_preview([])
         self._fill_editor_table()
         self.macro_mode_tabs.setCurrentIndex({"script": 0, "record": 1, "flow": 2}[self.current_program_mode])
@@ -2709,7 +2706,7 @@ class MainWindow(QMainWindow):
         self.current_program_legacy = False
         self.edit_macro_name.clear()
         self.edit_program_script.setPlainText(DEFAULT_SCRIPT_SOURCE)
-        self._set_flow_steps(list(DEFAULT_FLOW_STEPS))
+        self._set_flow_steps([])
         self.macro_events = []
         self.recorded_events = []
         self._fill_preview([])

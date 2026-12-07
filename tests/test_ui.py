@@ -20,6 +20,7 @@ from mxmacro.engine import (BTN_LEFT, BTN_RIGHT, BTN_X1, CH_LOGITECH, CH_SENDINP
                             EV_MOUSE_DOWN, EV_MOUSE_MOVE, EV_MOUSE_UP, EV_SLEEP,
                             FLAG_ABSOLUTE, MxEvent)  # noqa: E402
 from mxmacro.profiles import Paths, Profile, ProfileStore  # noqa: E402
+from mxmacro.programs import DEFAULT_FLOW_STEPS  # noqa: E402
 from mxmacro.trigger import ActionType, Gesture  # noqa: E402
 from mxmacro.ui.main_window import MainWindow, ProcessPickerDialog  # noqa: E402
 from mxmacro.ui.theme import qss_for, title_bar_qss_for  # noqa: E402
@@ -122,6 +123,7 @@ def test_home_mouse_diagram_tracks_unbound_physical_buttons():
 def test_flow_program_example_binds_to_mouse_side_button_1():
     win, eng, tmp = make_window()
     win.create_program("click_chain", "flow")
+    win._set_flow_steps(DEFAULT_FLOW_STEPS)
     win.spin_loops.setValue(2)
     win.spin_speed.setValue(1.25)
     assert win.save_macro()
@@ -167,9 +169,10 @@ def test_new_program_mode_is_decided_when_editor_is_saved():
                    for b in win.trigger.bindings)
 
     win.macro_mode_tabs.setCurrentIndex(2)
+    assert win.table_flow.rowCount() == 0
     assert win.save_macro()
     program = win.store.load_program(win.profile.name, "save_as_flow")
-    assert program["mode"] == "flow"
+    assert program["mode"] == "flow" and program["flow_steps"] == []
     assert win.current_macro == "save_as_flow"
     win.close()
     shutil.rmtree(tmp, ignore_errors=True)
@@ -559,6 +562,8 @@ def test_program_detail_saves_press_gesture_enabled_state_and_window_scope():
 def test_program_toggle_updates_trigger_list_and_persists_without_losing_edits():
     win, eng, tmp = make_window()
     win.create_program("toggle_flow", "flow")
+    win._add_flow_step()
+    assert win.save_macro()
     assert isinstance(win.btn_toggle_program, QPushButton)
     assert not hasattr(win, "chk_program_enabled")
     assert not any("启用" in b.text() or "停用" in b.text()
@@ -1210,5 +1215,30 @@ def test_filled_navigation_icons_follow_page_and_theme():
     assert opaque_color(buttons[2]) == QColor("white").name()
     assert opaque_color(buttons[1]) == QColor(palette_for("dark")["TEXT"]).name()
     win._toggle_theme()
+    win.close()
+    shutil.rmtree(tmp, ignore_errors=True)
+
+
+def test_new_flow_starts_empty_and_existing_flow_is_preserved():
+    win, _, tmp = make_window()
+    win._prepare_program_editor("existing_flow", "flow")
+    assert win.table_flow.rowCount() == 0
+    assert not hasattr(win, "flow_summary")
+    win._add_flow_step()
+    win.table_flow.cellWidget(0, 2).setEditText("右键")
+    expected = win._flow_steps_from_table()
+    # Switching editing modes must not reset the user's draft.
+    win.macro_mode_tabs.setCurrentIndex(0)
+    win.macro_mode_tabs.setCurrentIndex(2)
+    assert win._flow_steps_from_table() == expected
+    assert win.save_macro()
+    win._prepare_program_editor("new_flow", "flow")
+    assert win.table_flow.rowCount() == 0
+    win._restore_program_after_editor_cancel("existing_flow")
+    assert win._flow_steps_from_table() == expected
+    win._prepare_program_editor("discarded", "flow")
+    win._add_flow_step()
+    win._restore_program_after_editor_cancel("")
+    assert win.table_flow.rowCount() == 0
     win.close()
     shutil.rmtree(tmp, ignore_errors=True)
